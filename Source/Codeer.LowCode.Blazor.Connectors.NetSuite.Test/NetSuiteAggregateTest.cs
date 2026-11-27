@@ -296,9 +296,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         // ---------------------------------------------------------------- 日付の丸め
 
         const string CloseDate = "customrecord_deal.custrecord_closedate";
-        const string Created = "customrecord_deal.created";
-        const string Created540 = "(customrecord_deal.created + NUMTODSINTERVAL(540, 'MINUTE'))";
-        const string CreatedMinus300 = "(customrecord_deal.created + NUMTODSINTERVAL(- 300, 'MINUTE'))";
+        //日時の列は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから丸める。時差は NUMTODSINTERVAL (SuiteQL が受け付けない) でなく日数の数で足す
+        const string Created = "SYS_EXTRACT_UTC(customrecord_deal.created)";
+        const string Created540 = "(SYS_EXTRACT_UTC(customrecord_deal.created) + ((540) / 1440))";
+        const string CreatedMinus300 = "(SYS_EXTRACT_UTC(customrecord_deal.created) + ((- 300) / 1440))";
 
         //日付の項目は時差で動かさない (UtcOffsetMinutes を付けても)
         [TestCase("CloseDate", 540, DateBucket.Hour, 1, "TRUNC(" + CloseDate + ", 'HH')", "2026-03-05 00:00:00", "2026-03-05 00:00:00")]
@@ -371,7 +372,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 "select min(customrecord_deal.custrecord_qty) as m0, max(customrecord_deal.custrecord_amount) as m1," +
-                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m2, TO_CHAR(max(customrecord_deal.created), 'YYYY-MM-DD HH24:MI:SS') as m3," +
+                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m2, TO_CHAR(max(SYS_EXTRACT_UTC(customrecord_deal.created)), 'YYYY-MM-DD HH24:MI:SS') as m3," +
                 " min(customrecord_deal.name) as m4, max(customrecord_deal.id) as m5, count(*) as n from customrecord_deal"));
             var values = result.Rows.Single().Values.Select(e => e.GetValue()).ToList();
             Assert.That(values[0], Is.TypeOf<decimal>().And.EqualTo(1m));
@@ -400,7 +401,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var g = "customrecord_deal.custrecord_status";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select {g} as g0, {NullFlag(g)} as z0, {StatusRank} as r0," +
-                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m0, TO_CHAR(max(customrecord_deal.created), 'YYYY-MM-DD HH24:MI:SS') as m1, count(*) as n" +
+                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m0, TO_CHAR(max(SYS_EXTRACT_UTC(customrecord_deal.created)), 'YYYY-MM-DD HH24:MI:SS') as m1, count(*) as n" +
                 $" from customrecord_deal group by {g}, {NullFlag(g)}, {StatusRank} order by z0, r0, g0"));
             Assert.That(result.Rows[0].Value(0), Is.EqualTo(new DateOnly(2026, 1, 2)));
             Assert.That(result.Rows[0].Value(1), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7)));
@@ -620,7 +621,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             const string where =
                 " where (customrecord_deal.name like ? escape '\\') and (customrecord_deal.custrecord_status = ?) and (customrecord_deal.custrecord_closed = 'T')" +
                 " and (customrecord_deal.custrecord_amount >= 10.5) and (customrecord_deal.custrecord_closedate < TO_DATE('2026-04-01', 'YYYY-MM-DD'))" +
-                " and (customrecord_deal.created >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS')) and (customer_0.companyname = ?)";
+                //日時の条件は UTC に直した列と比べる (本体は UTC で渡す)
+                " and (SYS_EXTRACT_UTC(customrecord_deal.created) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS')) and (customer_0.companyname = ?)";
             const string status = "customrecord_deal.custrecord_status";
             var groupBy = $" group by {status}, {NullFlag(status)}, {StatusRank}";
             var calls = _h.Fake.SuiteQlCalls;
@@ -661,6 +663,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(queries, Has.None.Contains("customrecord_deal.id"));
             Assert.That(queries, Has.None.Contains("\""));
             Assert.That(queries, Has.None.Contains("fetch").And.None.Contains(" offset "));
+            //SuiteQL が受け付けない NUMTODSINTERVAL は残らない (時差は日数の数で足す)
+            Assert.That(queries, Has.None.Contains("NUMTODSINTERVAL"));
+            Assert.That(queries, Has.Some.Contains("(SYS_EXTRACT_UTC(customrecord_deal.created) + ((540) / 1440))"));
         }
 
         [Test]

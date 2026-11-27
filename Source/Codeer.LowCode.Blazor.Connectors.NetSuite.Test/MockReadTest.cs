@@ -121,6 +121,41 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
+        //SuiteQL の日時は連携用のユーザーの時刻帯 (モックの既定 +9 時間) で読み書きされる。コネクターは UTC に直して読み・比べるので、時刻帯に依らず UTC の値になる
+        [TestCase(9)]
+        [TestCase(-5)]
+        [TestCase(0)]
+        public async Task UTCの日時は同じ時点で読め日時の条件の境界も同じ時点で当たる(int sessionOffsetHours)
+        {
+            _h.Mock.SessionTimeZoneOffset = TimeSpan.FromHours(sessionOffsetHours);
+            var id = _h.Mock.AddRecord("customrecord_sample", """{"name":"Time check","custrecord_recorded":"2026-06-01T12:00:00Z"}""");
+            var at = new DateTime(2026, 6, 1, 12, 0, 0);
+
+            async Task<List<string>> SearchAsync(MatchComparison comparison, DateTime value)
+            {
+                var condition = new SearchCondition("Sample")
+                {
+                    Condition = MultiMatchCondition.And(
+                        Match("Name.Value", MatchComparison.Equal, new StringValue { Value = "Time check" }),
+                        Match("Recorded.Value", comparison, new DateTimeValue { Value = value })),
+                };
+                return (await _h.IO.GetListAsync(condition, 0)).Items.Select(Id).ToList();
+            }
+
+            var read = (await _h.IO.GetListAsync(new SearchCondition("Sample") { Condition = Match("Id.Value", MatchComparison.Equal, new StringValue { Value = id }) }, 0)).Items.Single();
+            Assert.That(Field<DateTimeFieldData>(read, "Recorded")!.Value, Is.EqualTo(at));
+
+            //2 分前以上は当たり、2 分後以上は当たらない (ずれていれば時間の単位で外れる)
+            Assert.That(await SearchAsync(MatchComparison.GreaterThanOrEqual, at.AddMinutes(-2)), Is.EqualTo(new[] { id }));
+            Assert.That(await SearchAsync(MatchComparison.GreaterThanOrEqual, at.AddMinutes(2)), Is.Empty);
+            Assert.That(await SearchAsync(MatchComparison.LessThan, at.AddMinutes(2)), Is.EqualTo(new[] { id }));
+            Assert.That(await SearchAsync(MatchComparison.LessThan, at.AddMinutes(-2)), Is.Empty);
+
+            //コネクターは日時の列を UTC に直してから比べる
+            var q = _h.Recorder.Requests.Where(e => e.Path.EndsWith("/suiteql")).Select(e => System.Text.Json.Nodes.JsonNode.Parse(e.Body)!["q"]!.GetValue<string>()).Last();
+            Assert.That(q, Does.Contain("SYS_EXTRACT_UTC(customrecord_sample.custrecord_recorded) < TO_DATE('2026-06-01 11:58:00', 'YYYY-MM-DD HH24:MI:SS')"));
+        }
+
         [Test]
         public async Task 小数と空値の列も読める()
         {

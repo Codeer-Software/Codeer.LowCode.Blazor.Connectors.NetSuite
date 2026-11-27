@@ -51,7 +51,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             //送った SuiteQL: 引用符を外し、値はパラメータ
             var query = _h.Recorder.Requests.Last(e => e.Path.EndsWith("/query/v1/suiteql"));
-            Assert.That(query.Body, Does.Contain("from employee where email = ?"));
+            Assert.That(query.Body, Does.Contain("from employee where employee.email = ?"));
             Assert.That(query.Body, Does.Contain("\"params\":[\"ichiro.sato@example.com\"]"));
         }
 

@@ -219,7 +219,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(array.Select(e => e!["item"]!.GetValue<string>()), Is.EqualTo(new[] { "2" }));
             var suiteQl = _h.Recorder.Requests.Single(e => e.Path.EndsWith("/suiteql"));
             Assert.That(JsonNode.Parse(suiteQl.Body)!["q"]!.GetValue<string>(),
-                Is.EqualTo("select salesorder.id as nsxid from (select * from transaction where type = 'SalesOrd') salesorder where salesorder.id = ? order by salesorder.id"));
+                Is.EqualTo("select salesorder.id as nsxid from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') salesorder where salesorder.id = ? order by salesorder.id"));
         }
 
         [TestCase("select \"salesorder\".\"id\" as \"a\" from \"salesorder\" where \"salesorder\".\"item\" like :p0", TestName = "条件")]
@@ -561,7 +561,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(first.Items.Select(e => Field<LinkFieldData>(e, "Customer")!.DisplayText), Is.EqualTo(new[] { "Alpha Trading", "Gamma Systems" }));
 
             var queries = _h.Recorder.Requests.Where(e => e.Path.EndsWith("/suiteql")).Select(e => JsonNode.Parse(e.Body)!["q"]!.GetValue<string>()).ToList();
-            Assert.That(queries, Has.All.Contains("from (select * from transaction where type = 'SalesOrd') salesorder"));
+            Assert.That(queries, Has.All.Contains("from transaction nsh where nsh.type = 'SalesOrd') salesorder"));
             Assert.That(queries, Has.None.Contains("from salesorder"));
         }
 

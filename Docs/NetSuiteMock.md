@@ -33,6 +33,7 @@ dotnet run --project Source/NetSuite.Mock -- --urls http://localhost:5090 --data
 |---|---|
 | `--urls` | 待ち受ける URL (`;` 区切りで複数)。既定 `http://localhost:5080` と、開発用証明書があれば `https://localhost:5081` |
 | `--data` | レコードの定義と初期データのファイル。既定はモックに付いている `mock-data.json` (架空のサンプル) |
+| `--session-utc-offset` | 連携用のユーザーの時刻帯 (UTC からの差・分)。SuiteQL で日時の列をそのまま読む・比べるとこの時刻帯の値になります。既定 `540` (UTC+9) |
 
 終了は Ctrl+C です。
 
@@ -177,7 +178,9 @@ REST での明細の動き:
 - **メタデータ**: 明細は `$ref` (`<レコード名>-<明細名>Collection`) で書き、その先 (…Collection → items → `<レコード名>-<明細名>Element`) も同じ metadata-catalog から読めます
 - **SuiteQL の `transactionline` 表**: 取引の明細の行を全部並べた表です。列は `uniquekey` (行のキー。モックの全部の明細で通しで振り、使い回しません)・
   `transaction` (親の取引の id)・`id` と `linesequencenumber` (どちらも行の番号 `line`)・`mainline` と `taxline` (いつも `F`)・行の項目の小文字 (どれかの明細にあるもの全部。無い項目は空)。
-  行の項目のうち、名前がこれらの列と同じもの (`id` など) は `transactionline` には出ません
+  行の項目のうち、名前がこれらの列と同じもの (`id` など) は `transactionline` には出ません。
+  受注 (`SalesOrd`)・請求書 (`CustInvc`)・見積 (`Estimate`)・商談 (`Opprtnty`) の行の `quantity`・`amount`・`grossamt`・`tax1amt` は、REST の明細の値と符号を逆にして見せます
+  (NetSuite と同じ。`rate` とほかの取引の行は同じ符号)
 
 付いている `mock-data.json` は架空のサンプルです: `subsidiary` (3 行)、`customer` (20 行)、`customrecord_sample` (15 行。`customer` への参照を持つ)、
 `item` (5 行)、`salesOrder` (4 行。取引 `SalesOrd`。必須の明細 `item` を持つ)、
@@ -218,16 +221,20 @@ REST での動き:
 このモックは、**コネクターが前提にしている NetSuite の振る舞いどおりに応える**ものです。NetSuite の実際の応答を写したものではありません。
 コネクターの前提そのものが実物と違っていれば、モックでは動いて実アカウントでは動きません。実アカウントで使う前に、検証用のアカウントで確かめてください。
 
-- **SuiteQL**: モックは受け取った SuiteQL を SQLite で実行します。コネクターが送る形 (Oracle の書き方。`TO_CHAR`・`TO_DATE`・`TRUNC`・`ADD_MONTHS`・`NUMTODSINTERVAL`・`ROWNUM`) は動くようにしてありますが、
-  NetSuite の SuiteQL が受け付ける構文・関数の範囲とは違います。モックで通る文が NetSuite で通るとは限らず、その逆もあります
+- **SuiteQL**: モックは受け取った SuiteQL を SQLite で実行します。コネクターが送る形 (Oracle の書き方。`TO_CHAR`・`TO_DATE`・`TRUNC`・`ADD_MONTHS`・`SYS_EXTRACT_UTC`・
+  日時に日数の数を足す `(式 + ((n) / 1440))` (分母は 1・24・1440・86400)・`ROWNUM`) は動くようにしてありますが、
+  NetSuite の SuiteQL が受け付ける構文・関数の範囲とは違います。モックで通る文が NetSuite で通るとは限らず、その逆もあります。
+  `NUMTODSINTERVAL` は NetSuite と同じく受け付けません (400)
 - **大文字・小文字**: 文字の比較・部分一致 (LIKE) の大文字と小文字の扱いは、NetSuite と違うことがあります (モックの部分一致は英字の大文字と小文字を区別しません)
 - **並び**: 空の値の並び順は Oracle の既定 (昇順で最後・降順で最初) に合わせていますが、文字の並び順 (照合順序) は NetSuite と違うことがあります
 - **結果の形**: 値はすべて文字列・空の列は省く・真偽は `T` / `F`・キーは小文字、はコネクターの前提どおりに返しています。`TO_CHAR` しない日付・日時は `2026-03-04` / `2026-03-04 05:06:07` の形で返します (NetSuite ではアカウントの表示形式になると考えられます)
-- **時刻帯**: 日時はすべて UTC として持ち、UTC のまま返します。NetSuite が SuiteQL で返す時刻帯は確かめられていません
+- **時刻帯**: 日時は UTC で持ち、REST では UTC (`Z` つき) で返します。SuiteQL では NetSuite と同じく、日時の列をそのまま読む・比べると連携用のユーザーの時刻帯
+  (`--session-utc-offset`。既定 UTC+9) の値になり、`SYS_EXTRACT_UTC(列)` を通すと UTC になります。モックの時刻帯は 1 つの決まった差で、夏時間はありません
 - **項目と名前**: SuiteQL の表名 = レコード名、列名 = 項目名の小文字、が常に成り立ちます。NetSuite の標準のレコードでは名前が違う項目があり得ます。項目の定義はデータのファイルに書いたものだけで、NetSuite の標準のレコードの項目とは関係ありません
 - **メタデータ**: JSON Schema は、コネクターが読む部分 (型・形式・参照・必須・表示名・明細の `$ref`) だけを返します。サブレコード・選択肢 (enum)・読み取り専用の印は出しません。明細の書かれ方 (`$ref` の名前・形) はコネクターの前提どおりで、NetSuite の実際の形は確かめられていません
 - **取引と明細**: `transaction` 表は取引のレコードを並べたものです。NetSuite の `transaction` 表の列・`type` の値とは違うことがあります。
-  `transactionline` 表は明細の行だけを並べたものです。NetSuite の `transactionline` には本体の行 (`mainline = 'T'`)・税の行なども入り、列名が REST の項目名の小文字と同じとは限りません。数量・金額の符号も確かめられていません。
+  `transactionline` 表は明細の行だけを並べたものです。NetSuite の `transactionline` には本体の行 (`mainline = 'T'`)・税の行なども入り、列名が REST の項目名の小文字と同じとは限りません。
+  数量・金額の符号は、確かめた取引 (受注・請求書・見積・商談) と列 (`quantity`・`amount`・`grossamt`・`tax1amt`) だけ NetSuite に合わせて逆にしています。ほかの取引・列の符号は確かめられていません。
   明細の `replace`・`line` の振り方・`line` だけの要素の扱いは、コネクターの前提どおりに動かしています
 - **書き込み**: 項目の値の検証は型と必須と参照先の有無だけです。NetSuite の業務ルール・既定値・自動で入る項目 (更新日時など)・読み取り専用の項目は再現しません。エラーのコード (`o:errorCode`) と文言はモックが決めたもので、NetSuite と同じではありません
 - **認証**: トークンの要求は JWT の形と期限 (`exp`) だけを見ます。署名・Client ID・証明書・scope は確かめません。ロールの権限による制限もありません

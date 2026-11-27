@@ -42,12 +42,18 @@ namespace NetSuite.Mock
         /// <summary>これまでに発行したアクセストークンの数。</summary>
         public int IssuedTokenCount { get; private set; }
 
+        /// <summary>
+        /// 連携用のユーザーの時刻帯 (UTC からの差。既定 +9 時間)。SuiteQL で日時の列をそのまま読む・比べるとこの時刻帯の値、
+        /// SYS_EXTRACT_UTC(列) を通すと UTC になる (データは UTC で持つ。REST の日時は UTC のまま)。
+        /// </summary>
+        public TimeSpan SessionTimeZoneOffset { get; set; } = TimeSpan.FromHours(9);
+
         MockNetSuite(List<MockRecordType> records, List<(string Record, JsonElement Row)> rows)
         {
             _records = records;
             _db = new SqliteConnection("Data Source=:memory:");
             _db.Open();
-            MockSuiteQl.RegisterFunctions(_db);
+            MockSuiteQl.RegisterFunctions(_db, () => SessionTimeZoneOffset);
             try
             {
                 CreateTables();
@@ -122,37 +128,83 @@ namespace NetSuite.Mock
             //明細の、親ごとの最後の line (消した番号は使い回さない)
             Execute("create table mock_sublist_lines (sublist TEXT NOT NULL, parent INTEGER NOT NULL, last INTEGER NOT NULL, primary key (sublist, parent))");
 
+            //SuiteQL で読む表 (取引でないレコード) のビュー。日時の列は連携用のユーザーの時刻帯の値で見せる
+            foreach (var record in _records.Where(e => !e.IsTransaction))
+            {
+                var columns = string.Concat(record.Fields.Select(f => ", " + SuiteQlColumn(f, $"\"{f.Column}\"")));
+                Execute($"create view \"{SuiteQlView(record.Name)}\" as select id{columns} from \"{record.Name}\"");
+            }
+
             //取引のレコードを合わせた SuiteQL の transaction 表 (type 列つき)
             var transactions = _records.Where(e => e.IsTransaction).ToList();
             if (transactions.Count != 0)
             {
-                var columns = transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Distinct().ToList();
+                //実物と同じく、ヘッダの部門 (department) の列は無く、場所 (location) は主の行が値を持つ取引では空 (どちらも transactionline の主の行にある)
+                var columns = transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Distinct().Where(e => !string.Equals(e, "department", StringComparison.OrdinalIgnoreCase)).ToList();
                 var selects = transactions.Select(record => $"select id, '{record.TransactionType}' as type" +
-                    string.Concat(columns.Select(c => record.Fields.Any(f => f.Column == c) ? $", \"{c}\"" : $", NULL as \"{c}\"")) + $" from \"{record.Name}\"");
+                    string.Concat(columns.Select(c => record.Fields.FirstOrDefault(f => f.Column == c) is { } field && !IsMainLineOnly(record, c) ? ", " + SuiteQlColumn(field, $"\"{c}\"") : $", NULL as \"{c}\"")) +
+                    $" from \"{record.Name}\"");
                 Execute($"create view \"transaction\" as {string.Join(" union all ", selects)}");
             }
 
-            //取引の明細の行を合わせた SuiteQL の transactionline 表 (明細の行だけ。mainline・taxline は常に 'F'。id と linesequencenumber は line)
+            //取引の明細の行と主の行を合わせた SuiteQL の transactionline 表。
+            //明細の行は mainline・taxline が 'F' (id と linesequencenumber は line)。主の行は取引に 1 行で mainline が 'T' (id と linesequencenumber は 0・uniquekey は取引の id の負の数)、
+            //ヘッダの部門・場所を持つ。受注・請求書・見積・商談の数量と金額は、実物と同じく REST の明細の値と符号を逆にして見せる
             var lines = transactions.SelectMany(record => record.Sublists.Select(sublist => (Record: record, Sublist: sublist))).ToList();
-            if (lines.Count != 0)
+            if (transactions.Count != 0)
             {
-                var columns = lines.SelectMany(e => e.Sublist.Fields.Select(f => f.Column)).Distinct().Where(e => !TransactionLineColumns.Contains(e)).ToList();
+                var columns = lines.SelectMany(e => e.Sublist.Fields.Select(f => f.Column))
+                    .Concat(transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Where(MainLineColumns.Contains))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Where(e => !TransactionLineColumns.Contains(e)).ToList();
+                string LineColumn(MockRecordType record, MockField field)
+                {
+                    var source = $"s.\"{field.Column}\"";
+                    if (ReversedLineTypes.Contains(record.TransactionType) && ReversedLineColumns.Contains(field.Column)) return $"-{source} as \"{field.Column}\"";
+                    return SuiteQlColumn(field, source);
+                }
                 var selects = lines.Select(e => "select s.uniquekey, s.parent as \"transaction\", s.line as id, s.line as linesequencenumber, 'F' as mainline, 'F' as taxline" +
-                    string.Concat(columns.Select(c => e.Sublist.Fields.Any(f => f.Column == c) ? $", s.\"{c}\"" : $", NULL as \"{c}\"")) + $" from \"{e.Record.SublistTable(e.Sublist)}\" s");
+                    string.Concat(columns.Select(c => e.Sublist.Fields.FirstOrDefault(f => f.Column == c) is { } field ? ", " + LineColumn(e.Record, field) : $", NULL as \"{c}\"")) +
+                    $" from \"{e.Record.SublistTable(e.Sublist)}\" s").ToList();
+                selects.AddRange(transactions.Select(record => "select -s.id as uniquekey, s.id as \"transaction\", 0 as id, 0 as linesequencenumber, 'T' as mainline, 'F' as taxline" +
+                    string.Concat(columns.Select(c => MainLineColumns.Contains(c) && record.Fields.FirstOrDefault(f => string.Equals(f.Column, c, StringComparison.OrdinalIgnoreCase)) is { } field
+                        ? $", s.\"{field.Column}\" as \"{c}\"" : $", NULL as \"{c}\"")) +
+                    $" from \"{record.Name}\" s"));
                 Execute($"create view transactionline as {string.Join(" union all ", selects)}");
             }
         }
 
+        //SuiteQL のビューの列 (日時は連携用のユーザーの時刻帯の値にする)
+        static string SuiteQlColumn(MockField field, string source)
+            => field.Type == MockFieldType.DateTime ? $"{MockSuiteQl.SessionTimeFunction}({source}) as \"{field.Column}\"" : $"{source} as \"{field.Column}\"";
+
+        //取引でないレコードを SuiteQL で読むビューの名前
+        static string SuiteQlView(string record) => "suiteql$" + record;
+
         //transactionline の決まった列 (同じ名前の明細の項目はこちらが優先)
         static readonly HashSet<string> TransactionLineColumns = new(StringComparer.OrdinalIgnoreCase) { "uniquekey", "transaction", "id", "linesequencenumber", "mainline", "taxline" };
 
+        //主の行が持つヘッダの項目。場所は、実物で主の行だけが値を持つと確かめた取引 (transaction.type) では transaction の表で空にする
+        static readonly HashSet<string> MainLineColumns = new(StringComparer.OrdinalIgnoreCase) { "department", "location" };
+        static readonly HashSet<string> MainLineLocationTypes = new(StringComparer.OrdinalIgnoreCase) { "SalesOrd", "CustInvc", "Estimate", "Opprtnty", "CustCred", "ItemRcpt" };
+        static bool IsMainLineOnly(MockRecordType record, string column)
+            => string.Equals(column, "location", StringComparison.OrdinalIgnoreCase) && MainLineLocationTypes.Contains(record.TransactionType);
+
+        //transactionline で REST の明細の値と符号が逆になる取引 (transaction.type) と列 (実物: 受注・請求書・見積・商談の quantity / amount / grossamt / tax1amt。rate は同じ)
+        static readonly HashSet<string> ReversedLineTypes = new(StringComparer.OrdinalIgnoreCase) { "SalesOrd", "CustInvc", "Estimate", "Opprtnty" };
+        static readonly HashSet<string> ReversedLineColumns = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" };
+
         /// <summary>
-        /// SuiteQL で読める表か (取引でないレコード名と、取引のレコードがあるときの transaction、明細のある取引があるときの transactionline)。
+        /// SuiteQL の表名 → それを読む SQLite のビュー。読めない表なら null
+        /// (読めるのは取引でないレコード名と、取引のレコードがあるときの transaction と transactionline)。
         /// 取引のレコード名 (salesOrder など) は NetSuite と同じく表として読めない (transaction の表を type で絞って読む)。
         /// </summary>
-        bool IsTable(string name)
-            => FindRecord(name) is { IsTransaction: false } ||(string.Equals(name, "transaction", StringComparison.OrdinalIgnoreCase) && _records.Any(e => e.IsTransaction)) ||
-               (string.Equals(name, "transactionline", StringComparison.OrdinalIgnoreCase) && _records.Any(e => e.IsTransaction && e.Sublists.Count != 0));
+        string? SuiteQlTable(string name)
+        {
+            if (FindRecord(name) is { IsTransaction: false } record) return SuiteQlView(record.Name);
+            if (string.Equals(name, "transaction", StringComparison.OrdinalIgnoreCase) && _records.Any(e => e.IsTransaction)) return "transaction";
+            if (string.Equals(name, "transactionline", StringComparison.OrdinalIgnoreCase) && _records.Any(e => e.IsTransaction)) return "transactionline";
+            return null;
+        }
 
         void LoadRows(List<(string Record, JsonElement Row)> rows)
         {
@@ -807,7 +859,7 @@ namespace NetSuite.Mock
             MockSuiteQl.QueryResult result;
             try
             {
-                var sql = MockSuiteQl.Prepare(query, parameters.Count, IsTable);
+                var sql = MockSuiteQl.Prepare(query, parameters.Count, SuiteQlTable);
                 lock (_lock) result = MockSuiteQl.Execute(_db, sql, parameters, limit, offset);
             }
             catch (MockSqlException e)

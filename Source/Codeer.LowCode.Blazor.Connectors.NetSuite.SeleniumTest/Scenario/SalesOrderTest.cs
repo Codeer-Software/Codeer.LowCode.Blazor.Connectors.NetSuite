@@ -92,7 +92,8 @@ public class SalesOrderTest
         _driver.WaitUntil(() => page.List.Items.Count > 0);
 
         //品目 CABLE-1M (id 4) で数量 5 以上の明細 (初期データでは First order の 5 と Spare parts の 20)
-        var expected = WebDriverManager.Mock.Query("SELECT uniquekey, quantity FROM transactionline WHERE item = ? AND quantity >= 5", "4");
+        //transactionline の受注の数量は REST の明細と符号が逆 (NetSuite と同じ)。REST の値に戻して比べる
+        var expected = WebDriverManager.Mock.Query("SELECT uniquekey, (- quantity) AS quantity FROM transactionline WHERE item = ? AND (- quantity) >= 5", "4");
         var item = page.Search.Fields.Item;
         item.Search.Click();
         _driver.WaitUntil(() => item.LinkList.Items.Count == 5);
@@ -156,6 +157,7 @@ public class SalesOrderTest
 
     //モックの受注の明細 (行の順)。品目の id・数量・単価
     static List<(string Item, decimal Quantity, decimal Rate)> Lines(string orderId)
-        => WebDriverManager.Mock.Query("SELECT item, quantity, rate FROM transactionline WHERE transaction = ? ORDER BY linesequencenumber", orderId)
+        //transactionline の受注の数量は REST の明細と符号が逆 (NetSuite と同じ。単価は同じ符号)。REST の値に戻して読む
+        => WebDriverManager.Mock.Query("SELECT item, (- quantity) AS quantity, rate FROM transactionline WHERE transaction = ? ORDER BY linesequencenumber", orderId)
             .Select(e => (e["item"], decimal.Parse(e["quantity"], CultureInfo.InvariantCulture), decimal.Parse(e["rate"], CultureInfo.InvariantCulture))).ToList();
 }

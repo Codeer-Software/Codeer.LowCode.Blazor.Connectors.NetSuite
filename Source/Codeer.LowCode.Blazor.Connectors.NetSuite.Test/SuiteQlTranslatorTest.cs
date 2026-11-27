@@ -10,7 +10,42 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             ["customer"] = Definition("customer", FakeNetSuite.CustomerSchema),
             ["subsidiary"] = Definition("subsidiary", FakeNetSuite.SubsidiarySchema),
+            ["salesorder_item"] = LineTable("salesorder"),
+            ["invoice_item"] = LineTable("invoice"),
+            ["estimate_item"] = LineTable("estimate"),
+            ["opportunity_item"] = LineTable("opportunity"),
+            ["creditmemo_item"] = LineTable("creditmemo"),
+            ["itemreceipt_item"] = LineTable("itemreceipt"),
+            ["salesorder"] = Header("salesorder"),
+            ["purchaseorder"] = Header("purchaseorder"),
+            ["vendorbill"] = Header("vendorbill"),
         };
+
+        //取引のヘッダの定義 (読み替えを確かめるのに要る項目だけ)
+        static NetSuiteRecordDefinition Header(string name)
+        {
+            var table = new NetSuiteRecordDefinition { Name = name };
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "id", Column = "id", Kind = NetSuiteFieldKind.String });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "memo", Column = "memo", Kind = NetSuiteFieldKind.String });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "subsidiary", Column = "subsidiary", Kind = NetSuiteFieldKind.Reference });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "department", Column = "department", Kind = NetSuiteFieldKind.Reference });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "location", Column = "location", Kind = NetSuiteFieldKind.Reference });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "createdDate", Column = "createddate", Kind = NetSuiteFieldKind.DateTime });
+            return table;
+        }
+
+        //取引の明細の表 (<取引>_item) の定義。列は明細の表の決まった列と、行の数量・単価・金額・日付
+        static NetSuiteRecordDefinition LineTable(string parent)
+        {
+            var table = new NetSuiteRecordDefinition { Name = parent + "_item", LineParent = parent, LineSublist = "item" };
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "uniquekey", Column = "uniquekey", Kind = NetSuiteFieldKind.String });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "transaction", Column = "transaction", Kind = NetSuiteFieldKind.Reference });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "item", Column = "item", Kind = NetSuiteFieldKind.Reference });
+            foreach (var column in new[] { "quantity", "rate", "amount", "grossamt", "tax1amt" })
+                table.Fields.Add(new NetSuiteFieldDefinition { RestName = column, Column = column, Kind = NetSuiteFieldKind.Number });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "expectedShipDate", Column = "expectedshipdate", Kind = NetSuiteFieldKind.Date });
+            return table;
+        }
 
         static NetSuiteRecordDefinition Definition(string name, string schema)
         {
@@ -63,7 +98,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.Sql, Is.EqualTo(
                 "select customer.id as a from customer where customer.isinactive = 'F' and customer.isinactive <> 'T' and customer.creditlimit >= 10.5" +
                 " and customer.creditlimit < 3 and customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD')" +
-                " and customer.lastmodifieddate >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') and customer.companyname = NULL order by customer.id"));
+                " and SYS_EXTRACT_UTC(customer.lastmodifieddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') and customer.companyname = NULL order by customer.id"));
             Assert.That(select.Parameters, Is.Empty);
         }
 
@@ -80,12 +115,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
-        public async Task 日付と日時の列はTO_CHARで包まれる()
+        public async Task 日付と日時の列はTO_CHARで包まれ日時はUTCに直してから包む()
         {
             var select = await TranslateAsync(
                 "select \"customer\".\"startdate\" as \"customer_startdate\", \"customer\".\"lastmodifieddate\" as \"customer_lastmodifieddate\", \"customer\".\"creditlimit\" as \"c\" from \"customer\"");
             Assert.That(select.Sql, Is.EqualTo(
-                "select TO_CHAR(customer.startdate, 'YYYY-MM-DD') as customer_startdate, TO_CHAR(customer.lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') as customer_lastmodifieddate," +
+                "select TO_CHAR(customer.startdate, 'YYYY-MM-DD') as customer_startdate, TO_CHAR(SYS_EXTRACT_UTC(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as customer_lastmodifieddate," +
                 " customer.creditlimit as c from customer order by customer.id"));
             Assert.That(select.Columns.Select(e => e.Kind), Is.EqualTo(new NetSuiteFieldKind?[] { NetSuiteFieldKind.Date, NetSuiteFieldKind.DateTime, NetSuiteFieldKind.Number }));
         }
@@ -236,10 +271,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.Sql, Is.EqualTo(
                 "select TO_CHAR(TRUNC(customer.startdate, 'MM'), 'YYYY-MM-DD HH24:MI:SS') as g0," +
                 " TO_CHAR(ADD_MONTHS(TRUNC(ADD_MONTHS(customer.startdate, - 3), 'YYYY'), 3), 'YYYY-MM-DD HH24:MI:SS') as g1," +
-                " TO_CHAR(TRUNC((customer.lastmodifieddate + NUMTODSINTERVAL(540, 'MINUTE')), 'HH'), 'YYYY-MM-DD HH24:MI:SS') as g2, count(*) as n from customer" +
+                " TO_CHAR(TRUNC((SYS_EXTRACT_UTC(customer.lastmodifieddate) + ((540) / 1440)), 'HH'), 'YYYY-MM-DD HH24:MI:SS') as g2, count(*) as n from customer" +
                 //group by の式は丸めたまま (TO_CHAR で包むのは select の項目だけ)
                 " group by TRUNC(customer.startdate, 'MM'), ADD_MONTHS(TRUNC(ADD_MONTHS(customer.startdate, - 3), 'YYYY'), 3)," +
-                " TRUNC((customer.lastmodifieddate + NUMTODSINTERVAL(540, 'MINUTE')), 'HH')"));
+                " TRUNC((SYS_EXTRACT_UTC(customer.lastmodifieddate) + ((540) / 1440)), 'HH')"));
             Assert.That(select.Columns.Take(3).Select(e => e.Kind), Is.All.EqualTo(NetSuiteFieldKind.DateTime));
         }
 
@@ -247,7 +282,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 集計_括弧で始まる日付の式も日時として受け取る()
         {
             var select = await TranslateAsync("select (\"customer\".\"lastmodifieddate\" + NUMTODSINTERVAL(60, 'MINUTE')) as \"g0\", count(*) as \"n\" from \"customer\" group by (\"customer\".\"lastmodifieddate\" + NUMTODSINTERVAL(60, 'MINUTE'))");
-            Assert.That(select.Sql, Does.StartWith("select TO_CHAR((customer.lastmodifieddate + NUMTODSINTERVAL(60, 'MINUTE')), 'YYYY-MM-DD HH24:MI:SS') as g0,"));
+            Assert.That(select.Sql, Does.StartWith("select TO_CHAR((SYS_EXTRACT_UTC(customer.lastmodifieddate) + ((60) / 1440)), 'YYYY-MM-DD HH24:MI:SS') as g0,"));
             Assert.That(select.Columns[0].Kind, Is.EqualTo(NetSuiteFieldKind.DateTime));
         }
 
@@ -259,7 +294,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 " max(\"customer\".\"companyname\") as \"m3\", min(\"subsidiary_0\".\"name\") as \"d0\", max(\"customer\".\"isinactive\") as \"m4\", count(*) as \"n\"" +
                 " from \"customer\" left join \"subsidiary\" \"subsidiary_0\" on \"customer\".\"subsidiary\"=\"subsidiary_0\".\"id\"");
             Assert.That(select.Sql, Is.EqualTo(
-                "select TO_CHAR(min(customer.startdate), 'YYYY-MM-DD') as m0, TO_CHAR(max(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as m1," +
+                "select TO_CHAR(min(customer.startdate), 'YYYY-MM-DD') as m0, TO_CHAR(max(SYS_EXTRACT_UTC(customer.lastmodifieddate)), 'YYYY-MM-DD HH24:MI:SS') as m1," +
                 " min(customer.creditlimit) as m2, max(customer.companyname) as m3, min(subsidiary_0.name) as d0, max(customer.isinactive) as m4, count(*) as n" +
                 " from customer left join subsidiary subsidiary_0 on customer.subsidiary = subsidiary_0.id"));
             Assert.That(select.Columns.Select(e => e.Kind), Is.EqualTo(new NetSuiteFieldKind?[]
@@ -312,6 +347,205 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.ThrowsAsync<NetSuiteException>(() => TranslateAsync("select count(*) from (select 1 as c_l_b_g from \"employee\" group by \"employee\".\"id\") c_l_b_agg"));
             Assert.ThrowsAsync<NetSuiteException>(() => TranslateAsync(
                 "select count(*) as \"n\" from \"customer\" inner join (select \"employee\".\"id\" as \"g0\" from \"employee\" group by \"employee\".\"id\") c_l_b_sel on (\"customer\".\"id\" = c_l_b_sel.\"g0\")"));
+        }
+
+        // ---------------------------------------------------------------- 日時の列 (SuiteQL は連携用のユーザーの時刻帯で読み書きする)
+
+        [Test]
+        public async Task 日時の列はselectと条件と並びとgroup_byのどこでもUTCに直し日付の列は直さない()
+        {
+            var select = await TranslateAsync(
+                "select \"customer\".\"lastmodifieddate\" as \"a\", \"customer\".\"startdate\" as \"b\", count(*) as \"n\" from \"customer\"" +
+                " where \"customer\".\"lastmodifieddate\" >= :p0 and \"customer\".\"startdate\" < :p1" +
+                " group by \"customer\".\"lastmodifieddate\", \"customer\".\"startdate\"" +
+                " order by \"customer\".\"lastmodifieddate\" desc, \"customer\".\"startdate\"",
+                new() { [":p0"] = new DateTime(2026, 1, 2, 3, 4, 5), [":p1"] = new DateOnly(2026, 1, 2) });
+            Assert.That(select.Sql, Is.EqualTo(
+                "select TO_CHAR(SYS_EXTRACT_UTC(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as a, TO_CHAR(customer.startdate, 'YYYY-MM-DD') as b, count(*) as n from customer" +
+                " where SYS_EXTRACT_UTC(customer.lastmodifieddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') and customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD')" +
+                " group by SYS_EXTRACT_UTC(customer.lastmodifieddate), customer.startdate" +
+                " order by SYS_EXTRACT_UTC(customer.lastmodifieddate) desc, customer.startdate"));
+            //種類は元の列の種類 (日時は UTC として受け取る)
+            Assert.That(select.Columns.Take(2).Select(e => e.Kind), Is.EqualTo(new NetSuiteFieldKind?[] { NetSuiteFieldKind.DateTime, NetSuiteFieldKind.Date }));
+        }
+
+        [Test]
+        public async Task 副問い合わせと別名の表の日時の列もUTCに直す()
+        {
+            var select = await TranslateAsync(
+                "select \"c\".\"id\" as \"a\" from \"customer\" \"c\" where \"c\".\"id\" in" +
+                " (select \"customer_1\".\"id\" from \"customer\" \"customer_1\" where \"customer_1\".\"lastmodifieddate\" < :p0)",
+                new() { [":p0"] = new DateTime(2026, 1, 2, 3, 4, 5) });
+            Assert.That(select.Sql, Is.EqualTo(
+                "select c.id as a from customer c where c.id in" +
+                " (select customer_1.id from customer customer_1 where SYS_EXTRACT_UTC(customer_1.lastmodifieddate) < TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'))" +
+                " order by c.id"));
+        }
+
+        // ---------------------------------------------------------------- 時差 (SuiteQL は NUMTODSINTERVAL を受け付けない)
+
+        [TestCase("540", "MINUTE", "((540) / 1440)")]
+        [TestCase("-300", "MINUTE", "((- 300) / 1440)")]
+        [TestCase("2", "HOUR", "((2) / 24)")]
+        [TestCase("1", "DAY", "((1) / 1)")]
+        [TestCase("30", "SECOND", "((30) / 86400)")]
+        [TestCase("90", "minute", "((90) / 1440)")]
+        public async Task NUMTODSINTERVALは日数の数に書き換わる(string n, string unit, string days)
+        {
+            var select = await TranslateAsync(
+                $"select \"customer\".\"id\" as \"a\" from \"customer\" where (\"customer\".\"lastmodifieddate\" + NUMTODSINTERVAL({n}, '{unit}')) >= :p0",
+                new() { [":p0"] = new DateTime(2026, 1, 2) });
+            Assert.That(select.Sql, Is.EqualTo(
+                $"select customer.id as a from customer where (SYS_EXTRACT_UTC(customer.lastmodifieddate) + {days}) >= TO_DATE('2026-01-02 00:00:00', 'YYYY-MM-DD HH24:MI:SS') order by customer.id"));
+        }
+
+        [TestCase("NUMTODSINTERVAL(5, 'MONTH')", TestName = "NUMTODSINTERVALの知らない単位は例外")]
+        [TestCase("NUMTODSINTERVAL(5, 'YEAR')", TestName = "NUMTODSINTERVALの年は例外")]
+        [TestCase("NUMTODSINTERVAL(5)", TestName = "NUMTODSINTERVALの単位が無ければ例外")]
+        [TestCase("NUMTODSINTERVAL(, 'MINUTE')", TestName = "NUMTODSINTERVALの数が無ければ例外")]
+        [TestCase("NUMTODSINTERVAL(5, \"customer\".\"companyname\")", TestName = "NUMTODSINTERVALの単位が文字のリテラルでなければ例外")]
+        [TestCase("NUMTODSINTERVAL", TestName = "NUMTODSINTERVALの括弧が無ければ例外")]
+        public void NUMTODSINTERVALの知らない形は例外(string interval)
+        {
+            Assert.ThrowsAsync<NetSuiteException>(() => TranslateAsync(
+                $"select \"customer\".\"id\" as \"a\" from \"customer\" where (\"customer\".\"lastmodifieddate\" + {interval}) >= :p0",
+                new() { [":p0"] = new DateTime(2026, 1, 2) }));
+        }
+
+        // ---------------------------------------------------------------- 取引のヘッダ (transaction の表は使う列だけを並べた派生表で読む)
+
+        [Test]
+        public async Task 取引の表は使う列だけを並べた派生表になりselectの星は使わない()
+        {
+            var select = await TranslateAsync(
+                "select \"salesorder\".\"id\" as \"i\", \"salesorder\".\"memo\" as \"m\", \"salesorder\".\"subsidiary\" as \"s\" from \"salesorder\"" +
+                " where \"salesorder\".\"createddate\" >= :p0 order by \"salesorder\".\"memo\"",
+                new() { [":p0"] = new DateTime(2026, 1, 2, 3, 4, 5) });
+            Assert.That(select.Sql, Is.EqualTo(
+                "select salesorder.id as i, salesorder.memo as m, salesorder.subsidiary as s" +
+                " from (select nsh.id, nsh.memo, nsh.subsidiary, nsh.createddate from transaction nsh where nsh.type = 'SalesOrd') salesorder" +
+                " where SYS_EXTRACT_UTC(salesorder.createddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') order by salesorder.memo, salesorder.id"));
+        }
+
+        [Test]
+        public async Task 件数だけの取引の表はidだけを並べる()
+        {
+            var select = await TranslateAsync("select count(*) from \"salesorder\"");
+            Assert.That(select.Sql, Does.Contain("from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') salesorder"));
+        }
+
+        [TestCase("salesorder", "SalesOrd")]
+        [TestCase("purchaseorder", "PurchOrd")]
+        public async Task ヘッダの部門は取引の主の行から読みselectと条件と並びと集計で使える(string table, string type)
+        {
+            var source = $"(select nsh.id, nsh.memo, nsm.department from transaction nsh inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T' where nsh.type = '{type}') {table}";
+            var list = await TranslateAsync(
+                $"select \"{table}\".\"id\" as \"i\", \"{table}\".\"memo\" as \"m\", \"{table}\".\"department\" as \"d\" from \"{table}\"" +
+                $" where \"{table}\".\"department\" = :p0 order by \"{table}\".\"department\"",
+                new() { [":p0"] = "7" });
+            Assert.That(list.Sql, Is.EqualTo(
+                $"select {table}.id as i, {table}.memo as m, {table}.department as d from {source}" +
+                $" where {table}.department = ? order by {table}.department, {table}.id"));
+
+            var aggregate = await TranslateAsync($"select \"{table}\".\"department\" as \"d\", count(*) as \"n\" from \"{table}\" group by \"{table}\".\"department\"");
+            Assert.That(aggregate.Sql, Is.EqualTo(
+                $"select {table}.department as d, count(*) as n from (select nsh.id, nsm.department from transaction nsh" +
+                $" inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T' where nsh.type = '{type}') {table} group by {table}.department"));
+        }
+
+        [Test]
+        public async Task ヘッダの場所は確かめた取引だけ主の行から読む()
+        {
+            var order = await TranslateAsync("select \"salesorder\".\"id\" as \"i\", \"salesorder\".\"location\" as \"l\", \"salesorder\".\"subsidiary\" as \"s\" from \"salesorder\"");
+            Assert.That(order.Sql, Does.Contain(
+                "from (select nsh.id, nsm.location, nsh.subsidiary from transaction nsh inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T' where nsh.type = 'SalesOrd') salesorder"));
+            var purchase = await TranslateAsync("select \"purchaseorder\".\"id\" as \"i\", \"purchaseorder\".\"location\" as \"l\" from \"purchaseorder\"");
+            Assert.That(purchase.Sql, Does.Contain("from (select nsh.id, nsh.location from transaction nsh where nsh.type = 'PurchOrd') purchaseorder"));
+        }
+
+        [Test]
+        public async Task 主の行から読むと確かめていない取引の部門はtransactionの列のまま()
+        {
+            var select = await TranslateAsync("select \"vendorbill\".\"id\" as \"i\", \"vendorbill\".\"department\" as \"d\" from \"vendorbill\"");
+            Assert.That(select.Sql, Does.Contain("from (select nsh.id, nsh.department from transaction nsh where nsh.type = 'VendBill') vendorbill"));
+        }
+
+        [Test]
+        public async Task 別名なしで書かれた条件の列は別名つきになり日時はUTCに直る()
+        {
+            var select = await TranslateAsync(
+                "select count(*) from \"salesorder\" where \"id\"=:p0 and \"createddate\"=:p1 and \"department\"=:p2",
+                new() { [":p0"] = "5", [":p1"] = new DateTime(2026, 3, 4, 5, 6, 7), [":p2"] = "7" });
+            Assert.That(select.Sql, Does.EndWith(
+                "from (select nsh.id, nsh.createddate, nsm.department from transaction nsh inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T'" +
+                " where nsh.type = 'SalesOrd') salesorder where salesorder.id = ? and SYS_EXTRACT_UTC(salesorder.createddate) = TO_DATE('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS')" +
+                " and salesorder.department = ?"));
+        }
+
+        // ---------------------------------------------------------------- 明細の表の符号 (transactionline は受注などで REST と符号が逆)
+
+        static string LineSource(string alias, string type)
+            => $"(select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '{type}' and tl.mainline = 'F' and tl.taxline = 'F') {alias}";
+
+        [TestCase("salesorder_item", "SalesOrd")]
+        [TestCase("invoice_item", "CustInvc")]
+        [TestCase("estimate_item", "Estimate")]
+        [TestCase("opportunity_item", "Opprtnty")]
+        public async Task 符号が逆の取引の数量と金額はselectと条件と並びで符号を戻し単価は戻さない(string table, string type)
+        {
+            var select = await TranslateAsync(
+                $"select \"{table}\".\"uniquekey\" as \"k\", \"{table}\".\"quantity\" as \"q\", \"{table}\".\"rate\" as \"r\", \"{table}\".\"amount\" as \"a\"," +
+                $" \"{table}\".\"grossamt\" as \"g\", \"{table}\".\"tax1amt\" as \"t\", \"{table}\".\"expectedshipdate\" as \"d\" from \"{table}\"" +
+                $" where \"{table}\".\"quantity\" >= :p0 and \"{table}\".\"rate\" > :p1 and \"{table}\".\"amount\" < :p2" +
+                $" order by \"{table}\".\"amount\" desc",
+                new() { [":p0"] = 5m, [":p1"] = 1m, [":p2"] = 100m });
+            Assert.That(select.Sql, Is.EqualTo(
+                $"select {table}.uniquekey as k, (- {table}.quantity) as q, {table}.rate as r, (- {table}.amount) as a," +
+                $" (- {table}.grossamt) as g, (- {table}.tax1amt) as t, TO_CHAR({table}.expectedshipdate, 'YYYY-MM-DD') as d from {LineSource(table, type)}" +
+                $" where (- {table}.quantity) >= 5 and {table}.rate > 1 and (- {table}.amount) < 100" +
+                $" order by (- {table}.amount) desc, {table}.uniquekey"));
+            //種類は元の列の種類
+            Assert.That(select.Columns.Select(e => e.Kind), Is.EqualTo(new NetSuiteFieldKind?[]
+            {
+                NetSuiteFieldKind.String, NetSuiteFieldKind.Number, NetSuiteFieldKind.Number, NetSuiteFieldKind.Number, NetSuiteFieldKind.Number, NetSuiteFieldKind.Number, NetSuiteFieldKind.Date,
+            }));
+        }
+
+        [Test]
+        public async Task 符号が逆の取引の集計は符号を戻した値で集める()
+        {
+            var select = await TranslateAsync(
+                "select \"salesorder_item\".\"item\" as \"g0\", sum(\"salesorder_item\".\"quantity\") as \"m0\", sum(\"salesorder_item\".\"amount\") as \"m1\"," +
+                " max(\"salesorder_item\".\"rate\") as \"m2\", min(\"salesorder_item\".\"tax1amt\") as \"m3\", count(*) as \"n\" from \"salesorder_item\"" +
+                " group by \"salesorder_item\".\"item\" having sum(\"salesorder_item\".\"grossamt\") > 10");
+            Assert.That(select.Sql, Is.EqualTo(
+                "select salesorder_item.item as g0, sum((- salesorder_item.quantity)) as m0, sum((- salesorder_item.amount)) as m1," +
+                " max(salesorder_item.rate) as m2, min((- salesorder_item.tax1amt)) as m3, count(*) as n from " + LineSource("salesorder_item", "SalesOrd") +
+                " group by salesorder_item.item having sum((- salesorder_item.grossamt)) > 10"));
+        }
+
+        [TestCase("creditmemo_item", "CustCred")]
+        [TestCase("itemreceipt_item", "ItemRcpt")]
+        public async Task 符号が同じ取引の明細の表は符号を変えない(string table, string type)
+        {
+            var select = await TranslateAsync(
+                $"select \"{table}\".\"quantity\" as \"q\", \"{table}\".\"amount\" as \"a\", \"{table}\".\"grossamt\" as \"g\", \"{table}\".\"tax1amt\" as \"t\" from \"{table}\"" +
+                $" where \"{table}\".\"quantity\" >= :p0",
+                new() { [":p0"] = 5m });
+            Assert.That(select.Sql, Is.EqualTo(
+                $"select {table}.quantity as q, {table}.amount as a, {table}.grossamt as g, {table}.tax1amt as t from {LineSource(table, type)}" +
+                $" where {table}.quantity >= 5 order by {table}.uniquekey"));
+        }
+
+        [Test]
+        public async Task 明細の表を別名で結合しても符号を戻すのは明細の表の列だけ()
+        {
+            var select = await TranslateAsync(
+                "select \"customer\".\"id\" as \"a\", sum(\"l\".\"amount\") as \"m0\" from \"customer\"" +
+                " inner join \"salesorder_item\" \"l\" on \"l\".\"item\" = \"customer\".\"id\" where \"customer\".\"creditlimit\" > 0 group by \"customer\".\"id\"");
+            Assert.That(select.Sql, Is.EqualTo(
+                "select customer.id as a, sum((- l.amount)) as m0 from customer inner join " + LineSource("l", "SalesOrd") +
+                " on l.item = customer.id where customer.creditlimit > 0 group by customer.id"));
         }
 
         // ---------------------------------------------------------------- 追加

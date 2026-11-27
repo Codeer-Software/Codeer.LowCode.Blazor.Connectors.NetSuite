@@ -144,6 +144,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("select nosuchcolumn from customer")]
         [TestCase("select id from customer where id = ?")]
         [TestCase("select TO_CHAR(startdate, 'Month') from customer")]
+        //実物の SuiteQL と同じく NUMTODSINTERVAL はどこに書いても受け付けない
+        [TestCase("select TO_CHAR((lastmodifieddate + NUMTODSINTERVAL(540, 'MINUTE')), 'YYYY-MM-DD HH24:MI:SS') as a from customer")]
+        [TestCase("select id from customer where lastmodifieddate >= (TO_DATE('2026-01-01', 'YYYY-MM-DD') + NUMTODSINTERVAL(1, 'DAY'))")]
         public async Task 受け付けない文は400で理由を返す(string q)
         {
             using var response = await SuiteQlAsync(q);
@@ -156,8 +159,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 結果の値は文字列でnullは省きキーは小文字で真偽はTF()
         {
             using var response = await SuiteQlAsync(
-                "select id, companyName as CompanyName, isinactive, creditlimit, priority, email, TO_CHAR(startdate, 'YYYY-MM-DD') as sd, TO_CHAR(lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') as lm" +
-                " from customer where id = ? or companyname = ? order by id", new[] { "20", "Beta Foods" });
+                "select id, companyName as CompanyName, isinactive, creditlimit, priority, email, TO_CHAR(startdate, 'YYYY-MM-DD') as sd, TO_CHAR(lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') as lm," +
+                " TO_CHAR(SYS_EXTRACT_UTC(lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as lmu from customer where id = ? or companyname = ? order by id", new[] { "20", "Beta Foods" });
 
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
             var body = await BodyAsync(response);
@@ -167,14 +170,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(body["offset"]!.GetValue<int>(), Is.EqualTo(0));
             var items = body["items"]!.AsArray();
             var beta = items[0]!.AsObject();
-            Assert.That(beta.Select(e => e.Key), Is.EqualTo(new[] { "links", "id", "companyname", "isinactive", "creditlimit", "priority", "email", "sd", "lm" }));
+            Assert.That(beta.Select(e => e.Key), Is.EqualTo(new[] { "links", "id", "companyname", "isinactive", "creditlimit", "priority", "email", "sd", "lm", "lmu" }));
             Assert.That(beta.Where(e => e.Key != "links").Select(e => e.Value!.GetValueKind()), Is.All.EqualTo(JsonValueKind.String));
             Assert.That(beta["id"]!.GetValue<string>(), Is.EqualTo("2"));
             Assert.That(beta["isinactive"]!.GetValue<string>(), Is.EqualTo("F"));
             Assert.That(beta["creditlimit"]!.GetValue<string>(), Is.EqualTo("12000.5"));
             Assert.That(beta["priority"]!.GetValue<string>(), Is.EqualTo("2"));
             Assert.That(beta["sd"]!.GetValue<string>(), Is.EqualTo("2024-06-15"));
-            Assert.That(beta["lm"]!.GetValue<string>(), Is.EqualTo("2026-02-10 23:30:00"));
+            //日時の列をそのまま読むと連携用のユーザーの時刻帯 (既定 +9 時間)、SYS_EXTRACT_UTC を通すと UTC (データは 2026-02-10T23:30:00Z)
+            Assert.That(beta["lm"]!.GetValue<string>(), Is.EqualTo("2026-02-11 08:30:00"));
+            Assert.That(beta["lmu"]!.GetValue<string>(), Is.EqualTo("2026-02-10 23:30:00"));
             //email の無い行はキーごと無い
             var upsilon = items[1]!.AsObject();
             Assert.That(upsilon["id"]!.GetValue<string>(), Is.EqualTo("20"));
@@ -200,7 +205,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             using var response = await SuiteQlAsync(
                 "select TO_CHAR(TRUNC(TO_DATE('2026-03-05 10:20:30', 'YYYY-MM-DD HH24:MI:SS'), 'IW'), 'YYYY-MM-DD HH24:MI:SS') as w," +
                 " TO_CHAR(ADD_MONTHS(TO_DATE('2026-01-31', 'YYYY-MM-DD'), 1), 'YYYY-MM-DD') as m," +
-                " TO_CHAR((TO_DATE('2026-03-31 20:00:00', 'YYYY-MM-DD HH24:MI:SS') + NUMTODSINTERVAL(540, 'MINUTE')), 'YYYY-MM-DD HH24:MI:SS') as tz," +
+                " TO_CHAR((TO_DATE('2026-03-31 20:00:00', 'YYYY-MM-DD HH24:MI:SS') + ((540) / 1440)), 'YYYY-MM-DD HH24:MI:SS') as tz," +
                 " TO_CHAR(TRUNC(TO_DATE('2026-08-15', 'YYYY-MM-DD'), 'Q'), 'YYYY-MM-DD') as q," +
                 " NVL(email, 'none') as e" +
                 " from customer where id = 20");
@@ -211,6 +216,44 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(item["tz"]!.GetValue<string>(), Is.EqualTo("2026-04-01 05:00:00"));
             Assert.That(item["q"]!.GetValue<string>(), Is.EqualTo("2026-07-01"));
             Assert.That(item["e"]!.GetValue<string>(), Is.EqualTo("none"));
+        }
+
+        //日時に日数の数を足す形 (SuiteQL が受け付ける)。分母は日・時・分・秒。SQLite の整数の割り算にならない
+        [TestCase("((540) / 1440)", "+", "2026-04-01 05:00:00")]
+        [TestCase("((- 300) / 1440)", "+", "2026-03-31 15:00:00")]
+        [TestCase("((-300) / 1440)", "+", "2026-03-31 15:00:00")]
+        [TestCase("((3) / 24)", "+", "2026-03-31 23:00:00")]
+        [TestCase("((2) / 1)", "+", "2026-04-02 20:00:00")]
+        [TestCase("((90) / 86400)", "+", "2026-03-31 20:01:30")]
+        [TestCase("((540) / 1440)", "-", "2026-03-31 11:00:00")]
+        public async Task 日時に日数の数を足す(string days, string op, string expected)
+        {
+            using var response = await SuiteQlAsync(
+                $"select TO_CHAR((TO_DATE('2026-03-31 20:00:00', 'YYYY-MM-DD HH24:MI:SS') {op} {days}), 'YYYY-MM-DD HH24:MI:SS') as a from customer where id = 20");
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+            Assert.That((await BodyAsync(response))["items"]![0]!["a"]!.GetValue<string>(), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public async Task 日時の列は連携用のユーザーの時刻帯で比べられSYS_EXTRACT_UTCでUTCとして比べられる()
+        {
+            //customer 2 の lastmodifieddate は 2026-02-10T23:30:00Z (時刻帯 +9 時間では 2026-02-11 08:30:00)
+            async Task<List<string>> IdsAsync(string where)
+            {
+                using var response = await SuiteQlAsync($"select id from customer where id = 2 and {where}");
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+                return (await BodyAsync(response))["items"]!.AsArray().Select(e => e!["id"]!.GetValue<string>()).ToList();
+            }
+            const string utc = "TO_DATE('2026-02-11 00:00:00', 'YYYY-MM-DD HH24:MI:SS')";
+            Assert.That(await IdsAsync($"SYS_EXTRACT_UTC(lastmodifieddate) >= {utc}"), Is.Empty);
+            Assert.That(await IdsAsync($"lastmodifieddate >= {utc}"), Is.EqualTo(new[] { "2" }));
+
+            //時刻帯は設定で変えられる
+            _h.Mock.SessionTimeZoneOffset = TimeSpan.FromHours(-5);
+            using var response = await SuiteQlAsync("select TO_CHAR(lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') as a, TO_CHAR(SYS_EXTRACT_UTC(c.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as b from customer c where id = 2");
+            var item = (await BodyAsync(response))["items"]![0]!;
+            Assert.That((item["a"]!.GetValue<string>(), item["b"]!.GetValue<string>()), Is.EqualTo(("2026-02-10 18:30:00", "2026-02-10 23:30:00")));
+            Assert.That(await IdsAsync($"lastmodifieddate >= {utc}"), Is.Empty);
         }
 
         [Test]

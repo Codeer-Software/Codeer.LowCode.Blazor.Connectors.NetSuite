@@ -185,7 +185,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //明細の表は transactionline の派生表、親の受注は transaction の派生表。明細の列の読み出し (レコードの GET) は出ない
             var q = SuiteQlQueries.Single();
             Assert.That(q, Does.Contain("from (select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = 'SalesOrd' and tl.mainline = 'F' and tl.taxline = 'F') salesorder_item"));
-            Assert.That(q, Does.Contain("join (select * from transaction where type = 'SalesOrd') "));
+            Assert.That(q, Does.Contain("from transaction nsh where nsh.type = 'SalesOrd') salesorder_0 "));
             Assert.That(q, Does.EndWith("order by salesorder_item.uniquekey desc"));
             Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Get && e.Path.StartsWith("/services/rest/record/v1/salesorder/")), Is.Empty);
         }
@@ -290,6 +290,74 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(Lines(await ListAsync(Match("Order.Value", MatchComparison.Equal, new StringValue { Value = "2" }))), Is.EqualTo(new[] { ("2", "2", (decimal?)7m), ("2", "4", 3m) }));
         }
 
+        [Test]
+        public async Task 受注の明細の数量と金額は詳細と明細の表の一覧と条件と集計で同じ値()
+        {
+            //受注を画面と同じ経路で作る (明細 2 行。金額は行の JSON に入れて送る)
+            static ModuleData NewLine(string item, decimal quantity, decimal rate, decimal amount)
+            {
+                var row = new ModuleData { Name = "OrderLine" };
+                row.Fields["Json"] = new JsonFieldData { Value = $$"""{"amount":{{amount.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}""" };
+                row.Fields["Item"] = new TextFieldData { Value = item };
+                row.Fields["Quantity"] = new NumberFieldData { Value = quantity };
+                row.Fields["Rate"] = new NumberFieldData { Value = rate };
+                return row;
+            }
+            var tempId = IdFieldData.NewId();
+            var add = new ModuleData { Name = "Order" };
+            add.Fields["Id"] = tempId;
+            add.Fields["Customer"] = new LinkFieldData { Value = "5" };
+            add.Fields["TranDate"] = new DateFieldData { Value = new DateOnly(2026, 7, 1) };
+            add.Fields["Memo"] = new TextFieldData { Value = "Sign check" };
+            var items = new ListFieldData();
+            items.Children.Add(NewLine("2", 3, 350, 1050));
+            items.Children.Add(NewLine("4", 2.5m, 15, 37.5m));
+            add.Fields["Items"] = items;
+            var submitted = (await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Order", Id = tempId.Value!, Add = new() { add } } })).Single();
+            Assert.That(submitted.ExceptionMessage, Is.Empty);
+            var id = submitted.DestinationId;
+            var expected = new (decimal? Quantity, decimal? Rate, decimal? Amount)[] { (3m, 350m, 1050m), (2.5m, 15m, 37.5m) };
+
+            //詳細 (親の明細の列 = REST の明細の値)
+            var order = (await _h.IO.GetListAsync(new SearchCondition("Order") { Condition = Match("Id.Value", MatchComparison.Equal, new StringValue { Value = id }) }, 0)).Items.Single();
+            var detail = Field<ListFieldData>(order, "Items")!.Children
+                .Select(e => (Field<NumberFieldData>(e, "Quantity")!.Value, Field<NumberFieldData>(e, "Rate")!.Value,
+                    (decimal?)JsonNode.Parse(Field<JsonFieldData>(e, "Json")!.Value!)!["amount"]!.GetValue<decimal>())).ToList();
+            Assert.That(detail, Is.EqualTo(expected));
+
+            //SuiteQL の transactionline では受注の数量・金額は符号が逆 (実物と同じ。モックもそう見せる)
+            var raw = _h.Mock.QuerySuiteQl("100", "0", "transient", new JsonObject { ["q"] = $"select quantity, rate, amount from transactionline where transaction = {id} and mainline = 'F' order by uniquekey" }.ToJsonString());
+            Assert.That(JsonNode.Parse(raw.Body!)!["items"]!.AsArray().Select(e => (e!["quantity"]!.GetValue<string>(), e["rate"]!.GetValue<string>(), e["amount"]!.GetValue<string>())),
+                Is.EqualTo(new[] { ("-3", "350", "-1050"), ("-2.5", "15", "-37.5") }));
+
+            //明細の表の一覧は REST と同じ符号
+            var byOrder = Match("Order.Value", MatchComparison.Equal, new StringValue { Value = id });
+            var rows = await ListAsync(byOrder);
+            Assert.That(rows.Select(e => (Field<NumberFieldData>(e, "Quantity")!.Value, Field<NumberFieldData>(e, "Rate")!.Value, Field<NumberFieldData>(e, "Amount")!.Value)),
+                Is.EqualTo(expected));
+
+            //条件も REST の値で当たる (数量 3 以上 = 1 行目だけ・金額 100 以下 = 2 行目だけ)
+            Assert.That((await ListAsync(MultiMatchCondition.And(byOrder, Match("Quantity.Value", MatchComparison.GreaterThanOrEqual, new DecimalValue { Value = 3 })))).Select(Id),
+                Is.EqualTo(new[] { Id(rows[0]) }));
+            Assert.That((await ListAsync(MultiMatchCondition.And(byOrder, Match("Amount.Value", MatchComparison.LessThanOrEqual, new DecimalValue { Value = 100 })))).Select(Id),
+                Is.EqualTo(new[] { Id(rows[1]) }));
+
+            //集計 (合計・最小・最大) も REST の値
+            var aggregate = await _h.IO.AggregateAsync(new AggregateCondition("LineRow")
+            {
+                Condition = byOrder,
+                Measures =
+                {
+                    new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Quantity.Value" },
+                    new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Amount.Value" },
+                    new AggregateMeasure { Function = AggregateFunction.Max, Variable = "Quantity.Value" },
+                    new AggregateMeasure { Function = AggregateFunction.Min, Variable = "Amount.Value" },
+                },
+            });
+            var values = aggregate.Rows.Single();
+            Assert.That(new[] { values.Value(0), values.Value(1), values.Value(2), values.Value(3) }, Is.EqualTo(new object?[] { 5.5m, 1087.5m, 3m, 37.5m }));
+        }
+
         // ---------------------------------------------------------------- 書き込み
 
         [Test]
@@ -351,17 +419,33 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         // ---------------------------------------------------------------- モック単体
 
         [Test]
-        public void モックのSuiteQLはtransactionlineで明細の行だけを返す()
+        public void モックのSuiteQLはtransactionlineで取引ごとに主の行を1行返す()
         {
-            var body = new JsonObject { ["q"] = "select uniquekey, transaction, id, linesequencenumber, mainline, taxline, item, quantity, expectedshipdate from transactionline order by uniquekey" };
+            var body = new JsonObject { ["q"] = "select transaction, mainline, taxline, id, item, quantity from transactionline where mainline = 'T' order by transaction" };
+            var response = _h.Mock.QuerySuiteQl("100", "0", "transient", body.ToJsonString());
+            Assert.That(response.Status, Is.EqualTo(200));
+            var items = JsonNode.Parse(response.Body!)!["items"]!.AsArray().Select(e => e!.AsObject()).ToList();
+
+            //主の行は取引に 1 行。明細の項目は持たない
+            Assert.That(items.Select(e => e["transaction"]!.GetValue<string>()), Is.EqualTo(MockHarness.Rows("salesOrder").Select(e => e["id"]!.ToString())));
+            Assert.That(items.Select(e => e["taxline"]!.GetValue<string>()), Is.All.EqualTo("F"));
+            Assert.That(items.Select(e => e["id"]!.GetValue<string>()), Is.All.EqualTo("0"));
+            Assert.That(items.Any(e => e.ContainsKey("item") || e.ContainsKey("quantity")), Is.False);
+        }
+
+        [Test]
+        public void モックのSuiteQLはtransactionlineで明細の行を返す()
+        {
+            var body = new JsonObject { ["q"] = "select uniquekey, transaction, id, linesequencenumber, mainline, taxline, item, quantity, rate, amount, expectedshipdate from transactionline where mainline = 'F' order by uniquekey" };
             var response = _h.Mock.QuerySuiteQl("100", "0", "transient", body.ToJsonString());
             Assert.That(response.Status, Is.EqualTo(200));
             var items = JsonNode.Parse(response.Body!)!["items"]!.AsArray().Select(e => e!.AsObject()).ToList();
 
             Assert.That(items, Has.Count.EqualTo(InitialLines().Count));
             var first = items[0];
-            Assert.That(new[] { "uniquekey", "transaction", "id", "linesequencenumber", "mainline", "taxline", "item", "quantity", "expectedshipdate" }
-                .Select(e => first[e]!.GetValue<string>()), Is.EqualTo(new[] { "1", "1", "1", "1", "F", "F", "1", "10", "2026-04-10" }));
+            //受注の数量・金額は実物と同じく REST の明細の値 (数量 10・金額 1200) と符号が逆。単価は同じ符号
+            Assert.That(new[] { "uniquekey", "transaction", "id", "linesequencenumber", "mainline", "taxline", "item", "quantity", "rate", "amount", "expectedshipdate" }
+                .Select(e => first[e]!.GetValue<string>()), Is.EqualTo(new[] { "1", "1", "1", "1", "F", "F", "1", "-10", "120", "-1200", "2026-04-10" }));
             Assert.That(items.Select(e => e["transaction"]!.GetValue<string>()), Is.EqualTo(InitialLines().Select(e => e.Order)));
         }
     }

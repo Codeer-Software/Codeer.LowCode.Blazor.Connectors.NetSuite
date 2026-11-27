@@ -447,7 +447,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 var definition = await getDefinition(table);
                 if (definition.IsLineTable) lineTables[table] = definition;
             }
-            body = ReplaceTransactionTables(body, sql, lineTables);
+            body = await QualifyBareColumnsAsync(body, allAliases, getDefinition);
+            var referenced = CollectReferencedColumns(body, allAliases);
+            body = await RewriteColumnReferencesAsync(body, allAliases, getDefinition);
+            body = RewriteIntervals(body, sql);
+            body = ReplaceTransactionTables(body, sql, lineTables, referenced);
 
             var parameters = new List<string>();
             return new SuiteQlSelect
@@ -493,6 +497,146 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 var field = (await getDefinition(table)).FindByColumn(tokens[i + 2].Text);
                 if (field?.Kind is NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments) throw SublistNotSupported(table, field);
             }
+        }
+
+        // ---------------------------------------------------------------- 列の読み替え (日時・明細の表の符号)
+
+        //明細の表の列のうち、SuiteQL の transactionline の値が REST の明細の値と符号が逆になるもの (明細の表の親 → 列)。
+        //実物で REST の明細と行ごとに突き合わせて、逆だと確かめた取引・列だけを載せる (2026-11-27)。
+        //確かめて同じだったもの: この 4 つの取引の rate・クレジットメモと受領の quantity など。値が無くて確かめられなかった列 (quantitybilled など) は載せない
+        static readonly Dictionary<string, HashSet<string>> _reversedLineColumns = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["salesorder"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
+            ["invoice"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
+            ["estimate"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
+            ["opportunity"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
+        };
+
+        /// <summary>明細の表のその列が、SuiteQL では REST と符号が逆か (読むときに符号を戻す列)。</summary>
+        internal static bool IsReversedLineColumn(NetSuiteRecordDefinition definition, string column)
+            => definition.LineParent != null && _reversedLineColumns.TryGetValue(definition.LineParent, out var columns) && columns.Contains(column);
+
+        //表が 1 つだけの文で、別名を付けずに書かれた列 ("列") を 別名.列 にする (Id のほかに条件が付いた書き込みの前の確認が、この形で条件を書く)。
+        //後ろの読み替え (日時・符号・取引の表の列の列挙) は 別名.列 の形だけを見る
+        static async Task<List<SqlToken>> QualifyBareColumnsAsync(List<SqlToken> tokens, Dictionary<string, string> aliases, Func<string, Task<NetSuiteRecordDefinition>> getDefinition)
+        {
+            if (aliases.Count != 1) return tokens;
+            var (alias, table) = (aliases.Keys.First(), aliases.Values.First());
+            var definition = await getDefinition(table);
+            var result = new List<SqlToken>(tokens.Count);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                var token = tokens[i];
+                var isBare = token.Kind == SqlTokenKind.QuotedIdentifier &&
+                    (i == 0 || !(tokens[i - 1].IsSymbol(".") || tokens[i - 1].IsWord("from") || tokens[i - 1].IsWord("join") || tokens[i - 1].IsWord("as"))) &&
+                    (i + 1 == tokens.Count || !tokens[i + 1].IsSymbol("."));
+                if (isBare && !string.Equals(token.Text, alias, StringComparison.OrdinalIgnoreCase) && definition.FindByColumn(token.Text) != null)
+                {
+                    result.Add(new(SqlTokenKind.Word, alias));
+                    result.Add(new(SqlTokenKind.Symbol, "."));
+                }
+                result.Add(token);
+            }
+            return result;
+        }
+
+        //別名ごとの、文の中で使われている列 (別名.列 の列)
+        static Dictionary<string, List<string>> CollectReferencedColumns(List<SqlToken> tokens, Dictionary<string, string> aliases)
+        {
+            var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i + 2 < tokens.Count; i++)
+            {
+                if (!tokens[i].IsIdentifier || !tokens[i + 1].IsSymbol(".") || !tokens[i + 2].IsIdentifier) continue;
+                if (i != 0 && tokens[i - 1].IsSymbol(".")) continue;
+                if (!aliases.ContainsKey(tokens[i].Text)) continue;
+                if (!result.TryGetValue(tokens[i].Text, out var columns)) result[tokens[i].Text] = columns = new();
+                var column = tokens[i + 2].Text.ToLowerInvariant();
+                if (!columns.Contains(column)) columns.Add(column);
+            }
+            return result;
+        }
+
+        //別名.列 を、SuiteQL での値が REST と同じ意味になる式に置き換える (select・条件・並び・集計のどこでも同じ式 = 一覧・集計・条件で値が揃う):
+        //・日時の列 → SYS_EXTRACT_UTC(別名.列)。SuiteQL の日時は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから TO_CHAR・比較・丸めをする
+        //  (本体は日時を UTC で渡し、UTC で受け取る。時差を数で持たない)
+        //・明細の表の符号が逆の列 → (-別名.列)
+        static async Task<List<SqlToken>> RewriteColumnReferencesAsync(List<SqlToken> tokens, Dictionary<string, string> aliases, Func<string, Task<NetSuiteRecordDefinition>> getDefinition)
+        {
+            var result = new List<SqlToken>(tokens.Count);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (i + 2 < tokens.Count && tokens[i].IsIdentifier && tokens[i + 1].IsSymbol(".") && tokens[i + 2].IsIdentifier &&
+                    (i == 0 || !tokens[i - 1].IsSymbol(".")) && aliases.TryGetValue(tokens[i].Text, out var table))
+                {
+                    var definition = await getDefinition(table);
+                    var field = definition.FindByColumn(tokens[i + 2].Text);
+                    if (field?.Kind == NetSuiteFieldKind.DateTime)
+                    {
+                        result.Add(new(SqlTokenKind.Word, "SYS_EXTRACT_UTC"));
+                        result.Add(new(SqlTokenKind.Symbol, "("));
+                        result.AddRange(tokens.GetRange(i, 3));
+                        result.Add(new(SqlTokenKind.Symbol, ")"));
+                        i += 2;
+                        continue;
+                    }
+                    if (field != null && IsReversedLineColumn(definition, field.Column))
+                    {
+                        result.Add(new(SqlTokenKind.Symbol, "("));
+                        result.Add(new(SqlTokenKind.Symbol, "-"));
+                        result.AddRange(tokens.GetRange(i, 3));
+                        result.Add(new(SqlTokenKind.Symbol, ")"));
+                        i += 2;
+                        continue;
+                    }
+                }
+                result.Add(tokens[i]);
+            }
+            return result;
+        }
+
+        //NUMTODSINTERVAL(n, '単位') → ((n) / 1440)。SuiteQL は NUMTODSINTERVAL を受け付けない (実物で 400) が、日時に日数の数を足す形は受け付ける
+        static List<SqlToken> RewriteIntervals(List<SqlToken> tokens, string sql)
+        {
+            var result = new List<SqlToken>(tokens.Count);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsWord("numtodsinterval"))
+                {
+                    result.Add(tokens[i]);
+                    continue;
+                }
+                if (tokens.Count <= i + 1 || !tokens[i + 1].IsSymbol("(")) throw NotSupported(sql);
+                var close = -1;
+                var comma = -1;
+                for (int k = i + 2, nest = 0; k < tokens.Count; k++)
+                {
+                    if (tokens[k].IsSymbol("(")) nest++;
+                    else if (tokens[k].IsSymbol(")"))
+                    {
+                        if (nest == 0) { close = k; break; }
+                        nest--;
+                    }
+                    else if (nest == 0 && tokens[k].IsSymbol(",")) comma = k;
+                }
+                if (close < 0 || comma < 0 || close != comma + 2 || tokens[comma + 1].Kind != SqlTokenKind.StringLiteral || comma == i + 2) throw NotSupported(sql);
+                var perDay = tokens[comma + 1].Text.ToUpperInvariant() switch
+                {
+                    "DAY" => "1",
+                    "HOUR" => "24",
+                    "MINUTE" => "1440",
+                    "SECOND" => "86400",
+                    _ => throw NotSupported(sql),
+                };
+                result.Add(new(SqlTokenKind.Symbol, "("));
+                result.Add(new(SqlTokenKind.Symbol, "("));
+                result.AddRange(tokens.GetRange(i + 2, comma - (i + 2)));
+                result.Add(new(SqlTokenKind.Symbol, ")"));
+                result.Add(new(SqlTokenKind.Symbol, "/"));
+                result.Add(new(SqlTokenKind.Number, perDay));
+                result.Add(new(SqlTokenKind.Symbol, ")"));
+                i = close;
+            }
+            return result;
         }
 
         // ---------------------------------------------------------------- 取引のレコード
@@ -568,9 +712,27 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         internal static string? GetLineSublist(string recordType)
             => GetTransactionType(recordType) != null && _lineSublists.TryGetValue(recordType, out var sublist) ? sublist : null;
 
-        //from / join の取引のレコードを (select * from transaction where type = '<種別>') <別名> にする (別名が無ければ表名を別名に)。
+        //取引のヘッダの項目のうち、SuiteQL の transaction 表に列が無い (department)・列はあるが値が入らない (location) もので、
+        //取引の主の行 (transactionline の mainline = 'T'。取引に 1 行) が値を持つもの (取引 → 列)。
+        //実物で、主の行が取引にちょうど 1 行あることと、その値が REST のヘッダの値と一致することを確かめた取引・列だけを載せる (2026-11-27)。
+        //値の入った取引が無くて確かめられなかった列 (class など) と取引 (仕入請求など)、主の行が 1 行でない取引 (仕訳) は載せない
+        static readonly Dictionary<string, HashSet<string>> _mainLineColumns = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["salesorder"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["invoice"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["estimate"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["opportunity"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["purchaseorder"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["creditmemo"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["itemreceipt"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+        };
+
+        //from / join の取引のレコードを (select nsh.<使う列>, ... from transaction nsh where nsh.type = '<種別>') <別名> にする (別名が無ければ表名を別名に)。
+        //列は文の中で使われているものだけを並べる (select * の派生表は、実物で一部の列 (subsidiary・location) を外から読むと 500 になる)。
+        //主の行が値を持つ列 (_mainLineColumns) を使うときは、派生表の中で主の行を結合してそこから読む。
         //明細の表は (select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>
-        static List<SqlToken> ReplaceTransactionTables(List<SqlToken> tokens, string sql, IReadOnlyDictionary<string, NetSuiteRecordDefinition> lineTables)
+        static List<SqlToken> ReplaceTransactionTables(List<SqlToken> tokens, string sql, IReadOnlyDictionary<string, NetSuiteRecordDefinition> lineTables,
+            IReadOnlyDictionary<string, List<string>> referenced)
         {
             var result = new List<SqlToken>();
             for (var i = 0; i < tokens.Count; i++)
@@ -590,12 +752,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 }
                 var type = GetTransactionType(table);
                 if (type == null) continue;
-                result.AddRange(new SqlToken[]
+
+                //列の名前は、引用符つきの名前に掛けるのと同じ検査を通ったものだけを並べる
+                var columns = referenced.TryGetValue(alias, out var used) ? used.ToList() : new List<string>();
+                if (!columns.Contains("id")) columns.Insert(0, "id");
+                foreach (var column in columns)
                 {
-                    new(SqlTokenKind.Symbol, "("), new(SqlTokenKind.Word, "select"), new(SqlTokenKind.Symbol, "*"), new(SqlTokenKind.Word, "from"),
-                    new(SqlTokenKind.Word, "transaction"), new(SqlTokenKind.Word, "where"), new(SqlTokenKind.Word, "type"), new(SqlTokenKind.Symbol, "="),
-                    new(SqlTokenKind.StringLiteral, type), new(SqlTokenKind.Symbol, ")"), new(SqlTokenKind.Word, alias),
-                });
+                    if (!IsIdentifier(column)) throw new NetSuiteException($"'{column}' cannot be used as a name for a NetSuite data source.");
+                }
+                _mainLineColumns.TryGetValue(table, out var mainLineColumns);
+                var usesMainLine = mainLineColumns != null && columns.Any(mainLineColumns.Contains);
+                var select = string.Join(", ", columns.Select(e => (mainLineColumns?.Contains(e) == true ? "nsm." : "nsh.") + e));
+                var join = usesMainLine ? " inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T'" : string.Empty;
+                result.AddRange(WithoutSpaces(Tokenize($"(select {select} from transaction nsh{join} where nsh.type = '{type}')")));
+                result.Add(new(SqlTokenKind.Word, alias));
                 i = next - 1;
             }
             return result;

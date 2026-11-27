@@ -5,7 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 
 //NetSuite のモック。
-//  dotnet run --project Source/NetSuite.Mock [--urls http://localhost:5080] [--data <mock-data.json>]
+//  dotnet run --project Source/NetSuite.Mock [--urls http://localhost:5080] [--data <mock-data.json>] [--session-utc-offset 540]
 //OpenID Connect (アプリのログイン) は https が要る (ASP.NET Core の OpenID Connect はメタデータを https でしか読まない)。
 //--urls を書かなければ、ASP.NET Core の開発用証明書 (dotnet dev-certs https) があるときだけ https://localhost:5081 でも待ち受ける
 var builder = WebApplication.CreateBuilder(args);
@@ -15,6 +15,14 @@ if (string.IsNullOrEmpty(builder.Configuration["urls"]))
 var dataPath = builder.Configuration["data"];
 dataPath = string.IsNullOrEmpty(dataPath) ? Path.Combine(AppContext.BaseDirectory, "mock-data.json") : Path.GetFullPath(dataPath);
 using var mock = MockNetSuite.FromFile(dataPath);
+//連携用のユーザーの時刻帯 (UTC からの差・分)。SuiteQL の日時の列はこの時刻帯の値で見える。既定 +540 (+9 時間)
+var offsetText = builder.Configuration["session-utc-offset"];
+if (!string.IsNullOrEmpty(offsetText))
+{
+    if (!int.TryParse(offsetText, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var offsetMinutes) || Math.Abs(offsetMinutes) > 14 * 60)
+        throw new ArgumentException("--session-utc-offset must be minutes from UTC between -840 and 840 (e.g. 540 for UTC+9).");
+    mock.SessionTimeZoneOffset = TimeSpan.FromMinutes(offsetMinutes);
+}
 
 //コネクターが JWT の署名に使う鍵。モックは署名を確かめないので、その場で作った使い捨ての鍵でよい
 var keyPath = Path.Combine(AppContext.BaseDirectory, "mock-key.pem");

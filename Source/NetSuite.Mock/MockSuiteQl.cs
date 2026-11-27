@@ -12,8 +12,10 @@ namespace NetSuite.Mock
 
     /// <summary>
     /// SuiteQL (Oracle の書き方) を SQLite で動かす。
-    /// 文の形を確かめ、SQLite に無い書き方 (ROWNUM・NUMTODSINTERVAL) を書き換え、Oracle の関数 (TO_CHAR など) を SQLite の関数として足す。
-    /// 日付は 'YYYY-MM-DD'、日時は UTC の 'YYYY-MM-DD HH:MM:SS' の文字で持つ。
+    /// 文の形を確かめ、SQLite に無い書き方 (ROWNUM・日時 + 日数の数) を書き換え、Oracle の関数 (TO_CHAR など) を SQLite の関数として足す。
+    /// NUMTODSINTERVAL は実物と同じく受け付けない。
+    /// 日付は 'YYYY-MM-DD'、日時は UTC の 'YYYY-MM-DD HH:MM:SS' の文字で持つ。SuiteQL の表はビューで読み、日時の列は連携用のユーザーの時刻帯の値に見せる
+    /// (SYS_EXTRACT_UTC を通すと UTC)。
     /// </summary>
     static class MockSuiteQl
     {
@@ -137,15 +139,25 @@ namespace NetSuite.Mock
 
         // ---------------------------------------------------------------- 文の確認と書き換え
 
+        //from / join の表の後ろに来ても別名ではない語
+        static readonly HashSet<string> _clauseWords = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "where", "join", "left", "right", "inner", "outer", "full", "cross", "natural", "on", "using", "group", "order", "having",
+            "limit", "offset", "fetch", "union", "intersect", "minus", "except", "start", "connect",
+        };
+
         /// <summary>
         /// SuiteQL を確かめて SQLite の SQL にする。? は順に @p0, @p1 ... になる。
         /// </summary>
-        internal static string Prepare(string query, int parameterCount, Func<string, bool> isRecord)
+        /// <param name="suiteQlTable">SuiteQL の表名 → それを読む SQLite のビュー (日時を連携用のユーザーの時刻帯で見せる)。読めない表なら null。</param>
+        internal static string Prepare(string query, int parameterCount, Func<string, string?> suiteQlTable)
         {
             var tokens = Tokenize(query);
             var first = NextNonSpace(tokens, 0);
             if (first < 0 || !tokens[first].IsWord("select")) throw new MockSqlException("Only SELECT statements are supported.");
             if (tokens.Any(e => e.IsSymbol(";"))) throw new MockSqlException("Only a single statement is allowed.");
+            //SuiteQL は NUMTODSINTERVAL を受け付けない (実物で 400。日時には日数の数を足す)
+            if (tokens.Any(e => e.IsWord("numtodsinterval"))) throw new MockSqlException("NUMTODSINTERVAL is not supported.");
 
             for (var i = 0; i < tokens.Count; i++)
             {
@@ -157,7 +169,17 @@ namespace NetSuite.Mock
                 if (next < 0 || !tokens[next].IsIdentifier) continue;
                 var after = NextNonSpace(tokens, next + 1);
                 if (0 <= after && tokens[after].IsSymbol(".")) continue;
-                if (!isRecord(tokens[next].Name)) throw new MockSqlException($"Record '{tokens[next].Name}' was not found.");
+                var name = tokens[next].Name;
+                var view = suiteQlTable(name) ?? throw new MockSqlException($"Record '{name}' was not found.");
+                //表をビューに置き換える。別名が無ければ元の表名を別名にする (表名.列 の書き方がそのまま通る)
+                var hasAlias = 0 <= after && (tokens[after].IsWord("as") || (tokens[after].IsIdentifier && !(tokens[after].Kind == Kind.Word && _clauseWords.Contains(tokens[after].Raw))));
+                tokens[next] = new(Kind.Quoted, $"\"{view}\"");
+                if (!hasAlias)
+                {
+                    tokens.Insert(next + 1, new(Kind.Space, " "));
+                    tokens.Insert(next + 2, new(Kind.Quoted, $"\"{name}\""));
+                    i = next + 2;
+                }
             }
             //transaction (取引の表・transactionline の親への列) は SQLite の予約語なので引用符を付ける
             for (var i = 0; i < tokens.Count; i++)
@@ -211,33 +233,63 @@ namespace NetSuite.Mock
             }
         }
 
-        //(式 + NUMTODSINTERVAL(n, 'MINUTE')) → (NS_ADD_INTERVAL(式, 1, n, 'MINUTE'))
+        //日数の数の分母 → 単位 (NS_ADD_INTERVAL に渡す)
+        static readonly Dictionary<string, string> _perDayUnits = new() { ["1"] = "DAY", ["24"] = "HOUR", ["1440"] = "MINUTE", ["86400"] = "SECOND" };
+
+        //(式 + ((n) / 1440)) → (NS_ADD_INTERVAL(式, 1, n, 'MINUTE'))。分母は 1 / 24 / 1440 / 86400 (日・時・分・秒)。
+        //日時に日数の数を足す形 (Oracle の DATE + 数)。SQLite は整数の割り算をし、文字の日時に数を足せないので、日時への加算として動かす
         static List<Token> RewriteIntervals(List<Token> tokens)
         {
-            while (true)
+            for (var start = 0; ;)
             {
-                var index = tokens.FindIndex(e => e.IsWord("numtodsinterval"));
-                if (index < 0) return tokens;
+                var slash = -1;
+                int innerOpen = -1, innerClose = -1, nOpen = -1, nClose = -1;
+                for (var i = start; i < tokens.Count; i++)
+                {
+                    if (!tokens[i].IsSymbol("/")) continue;
+                    var number = NextNonSpace(tokens, i + 1);
+                    var close = number < 0 ? -1 : NextNonSpace(tokens, number + 1);
+                    var prev = PreviousNonSpace(tokens, i - 1);
+                    if (number < 0 || close < 0 || prev < 0 || tokens[number].Kind != Kind.Number || !_perDayUnits.ContainsKey(tokens[number].Raw) ||
+                        !tokens[close].IsSymbol(")") || !tokens[prev].IsSymbol(")")) continue;
+                    var open = MatchingOpen(tokens, prev);
+                    var outer = PreviousNonSpace(tokens, open - 1);
+                    if (outer < 0 || !tokens[outer].IsSymbol("(") || MatchingClose(tokens, outer) != close) continue;
+                    slash = i;
+                    innerOpen = outer;
+                    innerClose = close;
+                    nOpen = open;
+                    nClose = prev;
+                    break;
+                }
+                if (slash < 0) return tokens;
 
-                const string form = "NUMTODSINTERVAL is supported only in the form: (expression + NUMTODSINTERVAL(n, 'unit'))";
-                var op = PreviousNonSpace(tokens, index - 1);
-                var argsOpen = NextNonSpace(tokens, index + 1);
-                if (op < 0 || argsOpen < 0 || !(tokens[op].IsSymbol("+") || tokens[op].IsSymbol("-")) || !tokens[argsOpen].IsSymbol("(")) throw new MockSqlException(form);
-                var argsClose = MatchingClose(tokens, argsOpen);
-                var groupClose = NextNonSpace(tokens, argsClose + 1);
-                if (groupClose < 0 || !tokens[groupClose].IsSymbol(")")) throw new MockSqlException(form);
-                var groupOpen = MatchingOpen(tokens, groupClose);
-                if (op <= groupOpen) throw new MockSqlException(form);
+                //((n) / 分母) の前が + / -、後ろが外側の閉じ括弧で、外側の括弧の中に式があるときだけ日時への加算にする (それ以外は数の式のまま)
+                var op = PreviousNonSpace(tokens, innerOpen - 1);
+                var groupClose = NextNonSpace(tokens, innerClose + 1);
+                var groupOpen = groupClose < 0 || !tokens[groupClose].IsSymbol(")") ? -1 : MatchingOpen(tokens, groupClose);
+                if (op < 0 || !(tokens[op].IsSymbol("+") || tokens[op].IsSymbol("-")) || groupOpen < 0 || op <= groupOpen ||
+                    NextNonSpace(tokens, groupOpen + 1) == op)
+                {
+                    start = slash + 1;
+                    continue;
+                }
 
+                var unit = _perDayUnits[tokens[NextNonSpace(tokens, slash + 1)].Raw];
                 var replacement = new List<Token> { new(Kind.Word, "NS_ADD_INTERVAL"), new(Kind.Symbol, "(") };
                 replacement.AddRange(tokens.GetRange(groupOpen + 1, op - groupOpen - 1));
                 replacement.Add(new(Kind.Symbol, ","));
                 replacement.Add(new(Kind.Number, tokens[op].IsSymbol("+") ? "1" : "-1"));
                 replacement.Add(new(Kind.Symbol, ","));
-                replacement.AddRange(tokens.GetRange(argsOpen + 1, argsClose - argsOpen - 1));
+                replacement.Add(new(Kind.Symbol, "("));
+                replacement.AddRange(tokens.GetRange(nOpen + 1, nClose - nOpen - 1));
                 replacement.Add(new(Kind.Symbol, ")"));
-                tokens.RemoveRange(groupOpen + 1, argsClose - groupOpen);
+                replacement.Add(new(Kind.Symbol, ","));
+                replacement.Add(new(Kind.Text, $"'{unit}'"));
+                replacement.Add(new(Kind.Symbol, ")"));
+                tokens.RemoveRange(groupOpen + 1, innerClose - groupOpen);
                 tokens.InsertRange(groupOpen + 1, replacement);
+                start = 0;
             }
         }
 
@@ -351,8 +403,13 @@ namespace NetSuite.Mock
             public MockSqlFunctionException(string message) : base(message) { }
         }
 
-        internal static void RegisterFunctions(SqliteConnection db)
+        /// <param name="sessionOffset">連携用のユーザーの時刻帯の UTC からの差 (日時の列のビューと SYS_EXTRACT_UTC が使う)。</param>
+        internal static void RegisterFunctions(SqliteConnection db, Func<TimeSpan> sessionOffset)
         {
+            //日時の列は UTC で持ち、SuiteQL にはビューで連携用のユーザーの時刻帯の値として見せる。SYS_EXTRACT_UTC はそれを UTC に戻す。
+            //時刻帯は途中で変えられるので、決まった値を返す関数 (deterministic) にしない
+            db.CreateFunction<object?, object?>(SessionTimeFunction, v => ShiftDateTime(v, sessionOffset(), SessionTimeFunction), false);
+            db.CreateFunction<object?, object?>("SYS_EXTRACT_UTC", v => ShiftDateTime(v, -sessionOffset(), "SYS_EXTRACT_UTC"), false);
             db.CreateFunction<object?, object?>("TO_CHAR", v => ToChar(v, null), true);
             db.CreateFunction<object?, object?, object?>("TO_CHAR", (v, f) => ToChar(v, f), true);
             db.CreateFunction<object?, object?>("TO_DATE", v => ToDate(v, null), true);
@@ -362,6 +419,15 @@ namespace NetSuite.Mock
             db.CreateFunction<object?, object?, object?>("ADD_MONTHS", (v, n) => AddMonths(v, n), true);
             db.CreateFunction<object?, object?, object?, object?, object?>("NS_ADD_INTERVAL", (v, sign, n, unit) => AddInterval(v, sign, n, unit), true);
             db.CreateFunction<object?, object?, object?>("NVL", (a, b) => IsNull(a) ? b : a, true);
+        }
+
+        /// <summary>UTC の日時の文字を連携用のユーザーの時刻帯の値にする関数 (SuiteQL のビューの中だけで使う)。</summary>
+        internal const string SessionTimeFunction = "NS_SESSION_TIME";
+
+        static object? ShiftDateTime(object? value, TimeSpan offset, string function)
+        {
+            if (IsNull(value)) return null;
+            return DateTimeText(GetDate(value, function).Add(offset));
         }
 
         static bool IsNull(object? value) => value == null || value is DBNull;
@@ -489,16 +555,25 @@ namespace NetSuite.Mock
         static object? AddInterval(object? value, object? sign, object? amount, object? unit)
         {
             if (IsNull(value) || IsNull(amount)) return null;
-            var date = GetDate(value, "NUMTODSINTERVAL");
-            var n = GetNumber(amount, "NUMTODSINTERVAL") * GetNumber(sign, "NUMTODSINTERVAL");
+            var n = GetNumber(amount, "date arithmetic") * GetNumber(sign, "date arithmetic");
             var name = Convert.ToString(unit, CultureInfo.InvariantCulture)?.ToUpperInvariant();
+            var perDay = name switch
+            {
+                "DAY" => 1d,
+                "HOUR" => 24d,
+                "MINUTE" => 1440d,
+                "SECOND" => 86400d,
+                _ => throw new MockSqlFunctionException($"date arithmetic: the unit '{unit}' is not supported."),
+            };
+            //数に足したときは数の足し算 (Oracle の 数 + 数)
+            if (value is long or double) return GetNumber(value, "date arithmetic") + n / perDay;
+            var date = GetDate(value, "date arithmetic");
             TimeSpan span = name switch
             {
                 "DAY" => TimeSpan.FromDays(n),
                 "HOUR" => TimeSpan.FromHours(n),
                 "MINUTE" => TimeSpan.FromMinutes(n),
-                "SECOND" => TimeSpan.FromSeconds(n),
-                _ => throw new MockSqlFunctionException($"NUMTODSINTERVAL: the unit '{unit}' is not supported."),
+                _ => TimeSpan.FromSeconds(n),
             };
             return DateTimeText(date.Add(span));
         }

@@ -26,7 +26,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         const string CustomerSelect =
             "select customer.id as customer_id, customer.companyname as customer_companyname, customer.isinactive as customer_isinactive," +
             " customer.creditlimit as customer_creditlimit, TO_CHAR(customer.startdate, 'YYYY-MM-DD') as customer_startdate," +
-            " TO_CHAR(customer.lastmodifieddate, 'YYYY-MM-DD HH24:MI:SS') as customer_lastmodifieddate, subsidiary_0.name as subsidiary_0_name," +
+            " TO_CHAR(SYS_EXTRACT_UTC(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as customer_lastmodifieddate, subsidiary_0.name as subsidiary_0_name," +
             " customer.subsidiary as customer_subsidiary from customer left join subsidiary subsidiary_0 on customer.subsidiary = subsidiary_0.id";
 
         // ---------------------------------------------------------------- 一覧
@@ -373,7 +373,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
             var check = _h.Fake.SuiteQlCalls[0];
-            Assert.That(check.Q, Is.EqualTo("select count(*) as nsx0 from customer where id = ? and lastmodifieddate = TO_DATE('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS')"));
+            Assert.That(check.Q, Is.EqualTo("select count(*) as nsx0 from customer where customer.id = ? and SYS_EXTRACT_UTC(customer.lastmodifieddate) = TO_DATE('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS')"));
             Assert.That(check.Params, Is.EqualTo(new[] { "5" }));
         }
 
