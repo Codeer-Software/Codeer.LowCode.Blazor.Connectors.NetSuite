@@ -420,6 +420,37 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_h.Fake.Requests, Is.Empty);
         }
 
+        [TestCase(HttpStatusCode.BadRequest)]
+        [TestCase(HttpStatusCode.InternalServerError)]
+        public void SuiteQLが文を受け付けないときは使った列を1つずつ読んで無い列を名指しする(HttpStatusCode status)
+        {
+            //creditlimit を読む文だけ受け付けない (元の文と、列を 1 つずつ確かめる文の両方)
+            _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains("creditlimit"), _ => FakeNetSuite.ErrorDetails(status, ("Invalid search query.", "INVALID_PARAMETER", "")), times: 100);
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync("NS",
+                "select \"customer\".\"id\" as \"i\", \"customer\".\"companyname\" as \"n\", \"customer\".\"creditlimit\" as \"c\" from \"customer\"", new()))!;
+
+            Assert.That(e.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));
+            Assert.That(e.Message, Does.Contain("'creditlimit' of record type 'customer'"));
+            Assert.That(e.Message, Does.Not.Contain("'companyname'"));
+            Assert.That(e.Message, Does.Contain("Invalid search query."));
+            var requests = _h.Fake.Requests.Where(r => r.IsSuiteQl).Skip(1).ToList();
+            Assert.That(requests.Select(r => r.Json!["q"]!.GetValue<string>()).OrderBy(q => q),
+                Is.EqualTo(new[] { "select nsc.companyname from customer nsc", "select nsc.creditlimit from customer nsc", "select nsc.id from customer nsc" }));
+            Assert.That(requests.Select(r => r.Query("limit")), Is.All.EqualTo("1"));
+        }
+
+        [Test]
+        public void SuiteQLが文を受け付けず列は全部読めるなら元のエラーのまま()
+        {
+            _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains(" as i"), _ => FakeNetSuite.ErrorDetails(HttpStatusCode.BadRequest, ("Invalid search query.", "INVALID_PARAMETER", "")));
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync("NS", "select \"customer\".\"id\" as \"i\" from \"customer\"", new()))!;
+
+            Assert.That(e.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
+            Assert.That(e.Message, Is.EqualTo("NetSuite: Invalid search query."));
+        }
+
         [Test]
         public async Task NetSuiteのデータソースは包んだIDbAccessorに渡らない()
         {

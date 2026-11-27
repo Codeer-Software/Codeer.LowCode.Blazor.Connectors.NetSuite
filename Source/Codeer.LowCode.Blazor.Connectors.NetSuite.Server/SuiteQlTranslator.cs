@@ -54,6 +54,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public string Table { get; init; } = string.Empty;
         /// <summary>SuiteQL の結果での主表の internal ID の列名 (明細・添付の列があるとき)。</summary>
         public string IdSourceName { get; init; } = string.Empty;
+        /// <summary>文が読む列 (レコード名・列名・SuiteQL で読む表)。文が失敗したとき、SuiteQL に無い列を見つけるのに使う。</summary>
+        public List<SuiteQlSourceColumn> SourceColumns { get; init; } = new();
+    }
+
+    /// <summary>読み出しの文が使う列。</summary>
+    class SuiteQlSourceColumn
+    {
+        /// <summary>レコード名 (メタ情報の名前。明細の表はその名前)。</summary>
+        public string Record { get; init; } = string.Empty;
+        public string Column { get; init; } = string.Empty;
+        /// <summary>SuiteQL で実際に読む表 (取引は transaction、主の行から読む列と明細の表は transactionline)。</summary>
+        public string SqlTable { get; init; } = string.Empty;
     }
 
     class RecordInsert
@@ -319,6 +331,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var attachments = new List<SuiteQlResultColumn>();
             var idSourceName = string.Empty;
             var emitted = 0;
+            var emittedExpressions = new List<(string Alias, List<SqlToken> Expression)>();
             for (var index = 0; index < select.Count; index++)
             {
                 var item = select[index];
@@ -371,6 +384,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 if (kind == null && !isNumericExpression) kind = await GetExpressionKindAsync(expression, aliases, getDefinition);
 
                 if (emitted++ != 0) body.Add(new(SqlTokenKind.Symbol, ","));
+                emittedExpressions.Add((sourceName, expression));
                 columns.Add(new SuiteQlResultColumn
                 {
                     Key = key,
@@ -409,7 +423,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     new(SqlTokenKind.Word, "as"), new(SqlTokenKind.Word, idSourceName),
                 });
             }
-            body.AddRange(tokens.GetRange(topFrom, tokens.Count - topFrom));
+            body.AddRange(topGroupBy < 0 || topOrderBy < 0
+                ? tokens.GetRange(topFrom, tokens.Count - topFrom)
+                : OrderByOrdinals(tokens, topFrom, topOrderBy, emittedExpressions));
 
             //何回かに分けて読んでも順序が変わらないよう、並びの最後に行を一意に指す列 (internal ID・明細の表は uniquekey) を足す (件数・集計には足さない)
             var keyColumn = aliases.TryGetValue(mainAlias, out var mainTable) ? (await getDefinition(mainTable)).KeyColumn : "id";
@@ -453,9 +469,24 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             body = RewriteIntervals(body, sql);
             body = ReplaceTransactionTables(body, sql, lineTables, referenced);
 
+            var sourceColumns = new List<SuiteQlSourceColumn>();
+            foreach (var (alias, used) in referenced)
+            {
+                if (!allAliases.TryGetValue(alias, out var table)) continue;
+                var isLine = lineTables.ContainsKey(table);
+                var isTransaction = !isLine && GetTransactionType(table) != null;
+                _mainLineColumns.TryGetValue(table, out var mainLineColumns);
+                foreach (var column in used)
+                {
+                    var sqlTable = isLine || (isTransaction && mainLineColumns?.Contains(column) == true) ? "transactionline" : isTransaction ? "transaction" : table;
+                    if (!sourceColumns.Any(e => e.SqlTable == sqlTable && e.Column == column)) sourceColumns.Add(new SuiteQlSourceColumn { Record = table, Column = column, SqlTable = sqlTable });
+                }
+            }
+
             var parameters = new List<string>();
             return new SuiteQlSelect
             {
+                SourceColumns = sourceColumns,
                 Sql = ToSql(body, args, parameters),
                 Parameters = parameters,
                 Limit = limit,
@@ -466,6 +497,60 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 Table = aliases.TryGetValue(mainAlias, out var main) ? main : string.Empty,
                 IdSourceName = idSourceName,
             };
+        }
+
+        static bool IsAggregateExpression(List<SqlToken> expression)
+            => expression.Count != 0 && (expression[0].IsWord("count") || expression[0].IsWord("sum") || expression[0].IsWord("avg") || expression[0].IsWord("min") || expression[0].IsWord("max"));
+
+        //集計 (group by) の並びのうち、集計の式 (count / sum / avg / min / max) の項目を指すもの (本体が書く別名、または同じ式) を、その項目の番号にする。
+        //SuiteQL は集計の式の項目での並びを、別名でも式でも受け付けない (実物で 400 / 500) が、項目の番号は受け付ける。グループの項目での並びは受け付けるのでそのまま
+        static List<SqlToken> OrderByOrdinals(List<SqlToken> tokens, int topFrom, int topOrderBy, List<(string Alias, List<SqlToken> Expression)> selectItems)
+        {
+            var result = tokens.GetRange(topFrom, topOrderBy + 2 - topFrom);
+            var item = new List<SqlToken>();
+            void Flush()
+            {
+                //式と、後ろの向き (asc / desc / nulls first / nulls last)
+                var end = item.Count;
+                for (int k = 0, nest = 0; k < item.Count; k++)
+                {
+                    if (item[k].IsSymbol("(")) nest++;
+                    else if (item[k].IsSymbol(")")) nest--;
+                    else if (nest == 0 && (item[k].IsWord("asc") || item[k].IsWord("desc") || item[k].IsWord("nulls"))) { end = k; break; }
+                }
+                var expression = item.GetRange(0, end);
+                var ordinal = -1;
+                if (expression.Count == 1 && expression[0].IsIdentifier)
+                {
+                    ordinal = selectItems.FindIndex(e => string.Equals(e.Alias, expression[0].Text, StringComparison.OrdinalIgnoreCase) && IsAggregateExpression(e.Expression));
+                }
+                else if (IsAggregateExpression(expression))
+                {
+                    var text = ToSql(expression, null, null);
+                    ordinal = selectItems.FindIndex(e => ToSql(e.Expression, null, null) == text);
+                }
+                if (ordinal < 0) result.AddRange(item);
+                else
+                {
+                    result.Add(new(SqlTokenKind.Number, (ordinal + 1).ToString(CultureInfo.InvariantCulture)));
+                    result.AddRange(item.GetRange(end, item.Count - end));
+                }
+                item = new();
+            }
+            for (int i = topOrderBy + 2, depth = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i].IsSymbol("(")) depth++;
+                else if (tokens[i].IsSymbol(")")) depth--;
+                if (depth == 0 && tokens[i].IsSymbol(","))
+                {
+                    Flush();
+                    result.Add(tokens[i]);
+                    continue;
+                }
+                item.Add(tokens[i]);
+            }
+            Flush();
+            return result;
         }
 
         //from / join の後ろの表と別名。next は別名の次の位置
@@ -511,6 +596,23 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             ["estimate"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
             ["opportunity"] = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" },
         };
+
+        //取引のヘッダの金額のうち、SuiteQL の transaction の値が REST のヘッダの値と符号が逆になるもの (取引 → 列)。
+        //実物で REST と取引ごとに突き合わせて、全部逆だと確かめた取引・列だけを載せる (2026-11-27)。
+        //確かめて同じだったもの: 受注・請求書・見積・商談・仕入先クレジット。発注は取引によって同じものと逆のものがあり、決まりが分からないので載せない (値をそのまま返す)
+        static readonly Dictionary<string, HashSet<string>> _reversedHeaderColumns = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["vendorbill"] = new(StringComparer.OrdinalIgnoreCase) { "total", "taxtotal" },
+            ["creditmemo"] = new(StringComparer.OrdinalIgnoreCase) { "total", "taxtotal" },
+        };
+
+        /// <summary>取引のヘッダのその列が、SuiteQL では REST と符号が逆か (読むときに符号を戻す列)。</summary>
+        internal static bool IsReversedHeaderColumn(NetSuiteRecordDefinition definition, string column)
+            => definition.LineParent == null && _reversedHeaderColumns.TryGetValue(definition.Name, out var columns) && columns.Contains(column);
+
+        /// <summary>取引の明細のその列が、SuiteQL では REST と符号が逆か。</summary>
+        internal static bool IsReversedLineColumn(string parent, string column)
+            => _reversedLineColumns.TryGetValue(parent, out var columns) && columns.Contains(column);
 
         /// <summary>明細の表のその列が、SuiteQL では REST と符号が逆か (読むときに符号を戻す列)。</summary>
         internal static bool IsReversedLineColumn(NetSuiteRecordDefinition definition, string column)
@@ -559,7 +661,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         //別名.列 を、SuiteQL での値が REST と同じ意味になる式に置き換える (select・条件・並び・集計のどこでも同じ式 = 一覧・集計・条件で値が揃う):
         //・日時の列 → SYS_EXTRACT_UTC(別名.列)。SuiteQL の日時は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから TO_CHAR・比較・丸めをする
         //  (本体は日時を UTC で渡し、UTC で受け取る。時差を数で持たない)
-        //・明細の表の符号が逆の列 → (-別名.列)
+        //・明細の表・取引のヘッダの符号が逆の列 → (-別名.列)
         static async Task<List<SqlToken>> RewriteColumnReferencesAsync(List<SqlToken> tokens, Dictionary<string, string> aliases, Func<string, Task<NetSuiteRecordDefinition>> getDefinition)
         {
             var result = new List<SqlToken>(tokens.Count);
@@ -579,7 +681,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                         i += 2;
                         continue;
                     }
-                    if (field != null && IsReversedLineColumn(definition, field.Column))
+                    if (field != null && (IsReversedLineColumn(definition, field.Column) || IsReversedHeaderColumn(definition, field.Column)))
                     {
                         result.Add(new(SqlTokenKind.Symbol, "("));
                         result.Add(new(SqlTokenKind.Symbol, "-"));
@@ -730,7 +832,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         //from / join の取引のレコードを (select nsh.<使う列>, ... from transaction nsh where nsh.type = '<種別>') <別名> にする (別名が無ければ表名を別名に)。
         //列は文の中で使われているものだけを並べる (select * の派生表は、実物で一部の列 (subsidiary・location) を外から読むと 500 になる)。
         //主の行が値を持つ列 (_mainLineColumns) を使うときは、派生表の中で主の行を結合してそこから読む。
-        //明細の表は (select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>
+        //明細の表は (select tl.<使う列>, ... from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>。
+        //こちらも列を並べる (tl.* の派生表は、実物で外から集計すると 400 / 500 になる)
         static List<SqlToken> ReplaceTransactionTables(List<SqlToken> tokens, string sql, IReadOnlyDictionary<string, NetSuiteRecordDefinition> lineTables,
             IReadOnlyDictionary<string, List<string>> referenced)
         {
@@ -744,8 +847,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 {
                     //種別は組み込みの対応表の値 (利用者の文字列ではない)
                     var lineType = GetTransactionType(line.LineParent!)!;
+                    var lineColumns = referenced.TryGetValue(alias, out var usedByLine) ? usedByLine.ToList() : new List<string>();
+                    if (!lineColumns.Contains(line.KeyColumn)) lineColumns.Insert(0, line.KeyColumn);
+                    foreach (var column in lineColumns)
+                    {
+                        if (!IsIdentifier(column)) throw new NetSuiteException($"'{column}' cannot be used as a name for a NetSuite data source.");
+                    }
                     result.AddRange(WithoutSpaces(Tokenize(
-                        $"(select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '{lineType}' and tl.mainline = 'F' and tl.taxline = 'F')")));
+                        $"(select {string.Join(", ", lineColumns.Select(e => "tl." + e))} from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '{lineType}' and tl.mainline = 'F' and tl.taxline = 'F')")));
                     result.Add(new(SqlTokenKind.Word, alias));
                     i = next - 1;
                     continue;

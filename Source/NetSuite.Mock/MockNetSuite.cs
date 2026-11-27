@@ -54,6 +54,7 @@ namespace NetSuite.Mock
             _db = new SqliteConnection("Data Source=:memory:");
             _db.Open();
             MockSuiteQl.RegisterFunctions(_db, () => SessionTimeZoneOffset);
+            _db.CreateFunction<string, object?, string?>(MockSuiteQl.DisplayNameFunction, DisplayName, false);
             try
             {
                 CreateTables();
@@ -442,6 +443,15 @@ namespace NetSuite.Mock
             command.Parameters.AddWithValue("@parent", parent);
             command.Parameters.AddWithValue("@line", line);
             command.ExecuteNonQuery();
+        }
+
+        //SuiteQL の BUILTIN.DF。列名から参照の項目を探して (レコードの項目 → 明細の行の項目の順。同じ名前なら最初のもの)、その参照先の表示名を返す。参照でない列は値のまま
+        string? DisplayName(string column, object? id)
+        {
+            if (id == null || id is DBNull) return null;
+            var field = _records.SelectMany(e => e.Fields).Concat(_records.SelectMany(e => e.Sublists).SelectMany(e => e.Fields))
+                .FirstOrDefault(e => e.Type == MockFieldType.Reference && e.Column == column);
+            return field == null ? Convert.ToString(id, System.Globalization.CultureInfo.InvariantCulture) : RefName(field, id);
         }
 
         //参照の表示名 (refName)。参照先のレコードの最初の文字の項目

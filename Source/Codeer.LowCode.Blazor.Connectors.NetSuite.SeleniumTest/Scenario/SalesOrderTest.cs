@@ -158,6 +158,6 @@ public class SalesOrderTest
     //モックの受注の明細 (行の順)。品目の id・数量・単価
     static List<(string Item, decimal Quantity, decimal Rate)> Lines(string orderId)
         //transactionline の受注の数量は REST の明細と符号が逆 (NetSuite と同じ。単価は同じ符号)。REST の値に戻して読む
-        => WebDriverManager.Mock.Query("SELECT item, (- quantity) AS quantity, rate FROM transactionline WHERE transaction = ? ORDER BY linesequencenumber", orderId)
+        => WebDriverManager.Mock.Query("SELECT item, (- quantity) AS quantity, rate FROM transactionline WHERE transaction = ? AND mainline = 'F' ORDER BY linesequencenumber", orderId)
             .Select(e => (e["item"], decimal.Parse(e["quantity"], CultureInfo.InvariantCulture), decimal.Parse(e["rate"], CultureInfo.InvariantCulture))).ToList();
 }

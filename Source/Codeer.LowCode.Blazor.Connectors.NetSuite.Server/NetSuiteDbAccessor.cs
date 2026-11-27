@@ -134,11 +134,56 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         static async Task<List<IDictionary<string, object>>> QueryCoreAsync(NetSuiteConnection connection, Definitions definitions, string query, Dictionary<string, object?> args)
         {
             var select = await SuiteQlTranslator.TranslateSelectAsync(query, args, definitions.GetAsync);
-            var items = await ReadItemsAsync(connection, select);
+            List<Dictionary<string, string?>> items;
+            try
+            {
+                items = await ReadItemsAsync(connection, select);
+            }
+            catch (NetSuiteException e) when (IsQueryRejected(e))
+            {
+                throw await FindUnknownColumnsAsync(connection, select, e) ?? e;
+            }
             var rows = items.Select(e => ToRow(select, e)).ToList();
             if (select.Sublists.Count != 0) await ReadSublistsAsync(connection, select, items, rows);
             if (select.Attachments.Count != 0) await ReadAttachmentsAsync(connection, select, items, rows);
             return rows;
+        }
+
+        //SuiteQL が文そのものを受け付けなかった (400。transaction の表は無い列で 500 を返す)
+        static bool IsQueryRejected(NetSuiteException e)
+            => e.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.InternalServerError;
+
+        //レコードの定義 (REST のメタデータ) にあっても、SuiteQL には列が無い項目がある。NetSuite はどの列かを言わないことがある (transaction の表は 500 だけ返す) ので、
+        //文が受け付けられなかったときだけ、その文が使う列を 1 つずつ読んで、無い列を名指しする。全部読めたなら null (元のエラーをそのまま返す)
+        static async Task<NetSuiteException?> FindUnknownColumnsAsync(NetSuiteConnection connection, SuiteQlSelect select, NetSuiteException error)
+        {
+            var unknown = new bool[select.SourceColumns.Count];
+            try
+            {
+                await Task.WhenAll(select.SourceColumns.Select(async (column, i) =>
+                {
+                    try
+                    {
+                        await connection.QuerySuiteQlAsync($"select nsc.{column.Column} from {column.SqlTable} nsc", new(), 1, 0);
+                    }
+                    catch (NetSuiteException e) when (IsQueryRejected(e))
+                    {
+                        unknown[i] = true;
+                    }
+                }));
+            }
+            catch (NetSuiteException)
+            {
+                //確かめる途中で別の失敗 (通信・認証・混雑) が出たら、元のエラーを返す
+                return null;
+            }
+            var fields = select.SourceColumns.Where((_, i) => unknown[i]).Select(e => $"'{e.Column}' of record type '{e.Record}'").ToList();
+            if (fields.Count == 0) return null;
+            return new NetSuiteException(
+                $"NetSuite cannot read the following field(s) with SuiteQL: {string.Join(", ", fields)}. " +
+                "They exist in the record (REST) but not as SuiteQL columns, so they cannot be used in a list, a search condition, a sort or an aggregate. " +
+                $"Remove them from the module, or use them only for writing. ({error.Message})",
+                NetSuiteErrorKind.NotSupported, error);
         }
 
         //添付の列: 読んだ行の全部を、保存検索 1 回 (最後のページまで) で引き当てる。保存検索が未設定なら空
@@ -196,13 +241,150 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 var row = rows[index];
                 item.TryGetValue(select.IdSourceName, out var id);
-                using var record = string.IsNullOrEmpty(id) ? null : await connection.GetRecordAsync(select.Table, id);
+                JsonDocument? document;
+                try
+                {
+                    document = string.IsNullOrEmpty(id) ? null : await connection.GetRecordAsync(select.Table, id);
+                }
+                catch (NetSuiteException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && CanReadLinesBySuiteQl(select))
+                {
+                    //REST がレコードの読み出しを断る取引がある (ワークフローでロックされた取引など)。明細の行は SuiteQL から読む
+                    document = await ReadLinesBySuiteQlAsync(connection, select.Table, select.Sublists[0].Sublist!, id!);
+                }
+                using var record = document;
                 foreach (var column in select.Sublists)
                 {
                     //読んでいる間に消されたレコードは明細なし
                     row[column.Key] = record == null ? null! : NetSuiteSublistJson.ToColumnValue(record.RootElement, column.Sublist!);
                 }
             }));
+        }
+
+        //読む明細の列が、transactionline の行がそのまま行になる明細 (明細の表にしているもの) だけか
+        static bool CanReadLinesBySuiteQl(SuiteQlSelect select)
+            => SuiteQlTranslator.GetLineSublist(select.Table) is { } sublist && select.Sublists.Count != 0 &&
+                select.Sublists.All(e => string.Equals(e.Sublist!.RestName, sublist, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// 取引の明細の行を SuiteQL の transactionline から読み、REST の応答と同じ形 ({"明細":{"items":[...]}}) にする (REST で読めない取引用)。
+        /// 値は明細の表と同じ読み替え (符号・日時は UTC)。参照の表示名は BUILTIN.DF。SuiteQL に列が無い項目は入らない (REST で読める取引より項目が少ない)。
+        /// </summary>
+        static async Task<JsonDocument> ReadLinesBySuiteQlAsync(NetSuiteConnection connection, string table, NetSuiteFieldDefinition sublist, string id)
+        {
+            //種別は組み込みの対応表の値。列の名前は IsIdentifier を通ったものだけ
+            var type = SuiteQlTranslator.GetTransactionType(table)!;
+            var candidates = sublist.SublistFields.Where(e => e.RestName != NetSuiteSublistJson.LineKey && SuiteQlTranslator.IsIdentifier(e.Column) &&
+                e.Kind is not (NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments)).ToList();
+            var checkedKey = table + "/" + sublist.RestName;
+            for (var attempt = 0; ; attempt++)
+            {
+                var fields = candidates.Where(e => !connection.UnknownLineColumns.ContainsKey(e.Column)).ToList();
+                var items = new List<string> { "tl.id as nsline" };
+                for (var i = 0; i < fields.Count; i++)
+                {
+                    var column = "tl." + fields[i].Column;
+                    items.Add(fields[i].Kind switch
+                    {
+                        NetSuiteFieldKind.Date => $"TO_CHAR({column}, 'YYYY-MM-DD') as c{i}",
+                        NetSuiteFieldKind.DateTime => $"TO_CHAR(SYS_EXTRACT_UTC({column}), 'YYYY-MM-DD HH24:MI:SS') as c{i}",
+                        NetSuiteFieldKind.Reference => $"{column} as c{i}, BUILTIN.DF({column}) as n{i}",
+                        _ => SuiteQlTranslator.IsReversedLineColumn(table, fields[i].Column) ? $"(- {column}) as c{i}" : $"{column} as c{i}",
+                    });
+                }
+                var sql = $"select {string.Join(", ", items)} from transactionline tl inner join transaction t on t.id = tl.transaction" +
+                    $" where t.type = '{type}' and tl.mainline = 'F' and tl.taxline = 'F' and tl.transaction = ? order by tl.linesequencenumber, tl.id";
+                var rows = new List<Dictionary<string, string?>>();
+                try
+                {
+                    for (var offset = 0; ; offset += MaxPageSize)
+                    {
+                        var page = await connection.QuerySuiteQlAsync(sql, new() { id }, MaxPageSize, offset);
+                        rows.AddRange(page.Items);
+                        if (!page.HasMore) break;
+                    }
+                }
+                catch (NetSuiteException e) when (attempt == 0 && IsQueryRejected(e))
+                {
+                    //行の項目のうち transactionline に列が無いものを調べて覚え、それを外してもう一度読む。調べるのは明細ごとに 1 回 (並んで読んでいるほかの行は待って、結果を使う)
+                    await connection.UnknownLineColumnsLock.WaitAsync();
+                    try
+                    {
+                        if (connection.CheckedLineSublists.ContainsKey(checkedKey))
+                        {
+                            //待っている間にほかの行が調べ終えた。読む列が変わらないなら元のエラー
+                            if (fields.All(f => !connection.UnknownLineColumns.ContainsKey(f.Column))) throw;
+                            continue;
+                        }
+                        var unknown = new bool[fields.Count];
+                        await Task.WhenAll(fields.Select(async (field, i) =>
+                        {
+                            try
+                            {
+                                await connection.QuerySuiteQlAsync($"select nsc.{field.Column} from transactionline nsc", new(), 1, 0);
+                            }
+                            catch (NetSuiteException error) when (IsQueryRejected(error))
+                            {
+                                unknown[i] = true;
+                            }
+                        }));
+                        for (var i = 0; i < fields.Count; i++)
+                        {
+                            if (unknown[i]) connection.UnknownLineColumns[fields[i].Column] = true;
+                        }
+                        connection.CheckedLineSublists[checkedKey] = true;
+                        if (!unknown.Any(x => x)) throw;
+                    }
+                    finally
+                    {
+                        connection.UnknownLineColumnsLock.Release();
+                    }
+                    continue;
+                }
+
+                var stream = new MemoryStream();
+                using (var writer = new Utf8JsonWriter(stream))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteStartObject(sublist.RestName);
+                    writer.WriteStartArray("items");
+                    foreach (var row in rows)
+                    {
+                        writer.WriteStartObject();
+                        if (row.TryGetValue("nsline", out var line) && long.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out var lineNumber)) writer.WriteNumber(NetSuiteSublistJson.LineKey, lineNumber);
+                        for (var i = 0; i < fields.Count; i++)
+                        {
+                            if (!row.TryGetValue("c" + i, out var text) || text == null) continue;
+                            var name = fields[i].RestName;
+                            switch (fields[i].Kind)
+                            {
+                                case NetSuiteFieldKind.Reference:
+                                    writer.WriteStartObject(name);
+                                    writer.WriteString("id", text);
+                                    if (row.TryGetValue("n" + i, out var display) && display != null) writer.WriteString("refName", display);
+                                    writer.WriteEndObject();
+                                    break;
+                                case NetSuiteFieldKind.Boolean:
+                                    writer.WriteBoolean(name, text == "T" || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase));
+                                    break;
+                                case NetSuiteFieldKind.Integer or NetSuiteFieldKind.Number when decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number):
+                                    writer.WriteNumber(name, number);
+                                    break;
+                                case NetSuiteFieldKind.DateTime when DateTime.TryParseExact(text, SuiteQlTranslator.DateTimeFormatNet, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dateTime):
+                                    writer.WriteString(name, dateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture));
+                                    break;
+                                default:
+                                    writer.WriteString(name, text);
+                                    break;
+                            }
+                        }
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                    writer.WriteEndObject();
+                }
+                return JsonDocument.Parse(stream.ToArray());
+            }
         }
 
         static IDictionary<string, object> ToRow(SuiteQlSelect select, Dictionary<string, string?> item)

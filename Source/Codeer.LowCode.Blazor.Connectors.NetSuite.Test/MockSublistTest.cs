@@ -192,6 +192,30 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
+        public async Task RESTがレコードの読み出しを断る取引の明細はSuiteQLから読んで同じ値になる()
+        {
+            var expected = Lines(await ReadOrderAsync("1"));
+
+            //ロックされた取引と同じく、レコードの GET だけ 400 にする
+            _h.Recorder.Intercept = (request, next) => request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/record/v1/salesorder/1")
+                ? Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("""{"o:errorDetails":[{"detail":"This record is locked.","o:errorCode":"USER_ERROR"}]}""") })
+                : next();
+            var actual = Lines(await ReadOrderAsync("1"));
+
+            Assert.That(actual, Has.Count.EqualTo(expected.Count).And.Count.GreaterThan(1));
+            Assert.That(actual.Select(e => Field<TextFieldData>(e, "ItemName")?.Value), Has.None.Null);
+            Assert.That(actual.Select(e => Field<NumberFieldData>(e, "Quantity")?.Value), Has.None.Null);
+            for (var i = 0; i < expected.Count; i++)
+            {
+                Assert.That(Field<NumberFieldData>(actual[i], "Rate")?.Value, Is.EqualTo(Field<NumberFieldData>(expected[i], "Rate")?.Value));
+                Assert.That(Field<DateFieldData>(actual[i], "ShipDate")?.Value, Is.EqualTo(Field<DateFieldData>(expected[i], "ShipDate")?.Value));
+                Assert.That(Field<TextFieldData>(actual[i], "Item")?.Value, Is.EqualTo(Field<TextFieldData>(expected[i], "Item")?.Value));
+                Assert.That(Field<TextFieldData>(actual[i], "ItemName")?.Value, Is.EqualTo(Field<TextFieldData>(expected[i], "ItemName")?.Value));
+                Assert.That(Field<NumberFieldData>(actual[i], "Quantity")?.Value, Is.EqualTo(Field<NumberFieldData>(expected[i], "Quantity")?.Value));
+            }
+        }
+
+        [Test]
         public async Task 一覧で明細の列を読むと行ごとにGETが出て_読まない一覧では出ない()
         {
             //SelectFields を指定しない一覧 = 本体は全部の列を select する (明細の列も)

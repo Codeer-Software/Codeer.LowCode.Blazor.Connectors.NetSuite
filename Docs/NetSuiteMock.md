@@ -176,8 +176,12 @@ REST での明細の動き:
   `?replace=明細名` を付けると、送らなかった行を消します。消した行の番号は使い回しません
 - **読み出し** (GET): `?expandSubResources=true` のときだけ行を返します (`line`・項目・links。参照は `{ "id", "refName" }`、refName は参照先のレコードの最初の文字列の項目)。付けなければ明細は links だけです
 - **メタデータ**: 明細は `$ref` (`<レコード名>-<明細名>Collection`) で書き、その先 (…Collection → items → `<レコード名>-<明細名>Element`) も同じ metadata-catalog から読めます
-- **SuiteQL の `transactionline` 表**: 取引の明細の行を全部並べた表です。列は `uniquekey` (行のキー。モックの全部の明細で通しで振り、使い回しません)・
-  `transaction` (親の取引の id)・`id` と `linesequencenumber` (どちらも行の番号 `line`)・`mainline` と `taxline` (いつも `F`)・行の項目の小文字 (どれかの明細にあるもの全部。無い項目は空)。
+- **SuiteQL の `BUILTIN.DF(列)`**: 参照の表示名を返します (REST の `refName` と同じ値)。引数は列だけです。列名から参照の項目を探すので、同じ名前で参照先の違う項目があると最初に見つかったものの参照先になります。
+- **SuiteQL の `transactionline` 表**: 取引の明細の行と、取引ごとの主の行を並べた表です。主の行は取引に 1 行で、`mainline` が `T`・`id` と `linesequencenumber` が 0・`uniquekey` が取引の id の負の数、
+  ヘッダの `department`・`location` (取引に項目があれば) を持ち、明細の項目は空です。NetSuite と同じく、`transaction` 表に `department` の列は無く、`location` は主の行だけが値を持ちます
+  (受注・請求書・見積・商談・クレジットメモ・受領。ほかの取引の `location` は `transaction` 表でも読めます)。明細の行だけを読むときは `mainline = 'F'` で絞ります。
+  以下は明細の行の説明です。列は `uniquekey` (行のキー。モックの全部の明細で通しで振り、使い回しません)・
+  `transaction` (親の取引の id)・`id` と `linesequencenumber` (どちらも行の番号 `line`)・`mainline` と `taxline` (明細の行はどちらも `F`)・行の項目の小文字 (どれかの明細にあるもの全部。無い項目は空)。
   行の項目のうち、名前がこれらの列と同じもの (`id` など) は `transactionline` には出ません。
   受注 (`SalesOrd`)・請求書 (`CustInvc`)・見積 (`Estimate`)・商談 (`Opprtnty`) の行の `quantity`・`amount`・`grossamt`・`tax1amt` は、REST の明細の値と符号を逆にして見せます
   (NetSuite と同じ。`rate` とほかの取引の行は同じ符号)
@@ -233,7 +237,7 @@ REST での動き:
 - **項目と名前**: SuiteQL の表名 = レコード名、列名 = 項目名の小文字、が常に成り立ちます。NetSuite の標準のレコードでは名前が違う項目があり得ます。項目の定義はデータのファイルに書いたものだけで、NetSuite の標準のレコードの項目とは関係ありません
 - **メタデータ**: JSON Schema は、コネクターが読む部分 (型・形式・参照・必須・表示名・明細の `$ref`) だけを返します。サブレコード・選択肢 (enum)・読み取り専用の印は出しません。明細の書かれ方 (`$ref` の名前・形) はコネクターの前提どおりで、NetSuite の実際の形は確かめられていません
 - **取引と明細**: `transaction` 表は取引のレコードを並べたものです。NetSuite の `transaction` 表の列・`type` の値とは違うことがあります。
-  `transactionline` 表は明細の行だけを並べたものです。NetSuite の `transactionline` には本体の行 (`mainline = 'T'`)・税の行なども入り、列名が REST の項目名の小文字と同じとは限りません。
+  `transactionline` 表は明細の行と主の行 (`mainline = 'T'`) を並べたものです。NetSuite の `transactionline` には税の行なども入り、列名が REST の項目名の小文字と同じとは限りません。
   数量・金額の符号は、確かめた取引 (受注・請求書・見積・商談) と列 (`quantity`・`amount`・`grossamt`・`tax1amt`) だけ NetSuite に合わせて逆にしています。ほかの取引・列の符号は確かめられていません。
   明細の `replace`・`line` の振り方・`line` だけの要素の扱いは、コネクターの前提どおりに動かしています
 - **書き込み**: 項目の値の検証は型と必須と参照先の有無だけです。NetSuite の業務ルール・既定値・自動で入る項目 (更新日時など)・読み取り専用の項目は再現しません。エラーのコード (`o:errorCode`) と文言はモックが決めたもので、NetSuite と同じではありません

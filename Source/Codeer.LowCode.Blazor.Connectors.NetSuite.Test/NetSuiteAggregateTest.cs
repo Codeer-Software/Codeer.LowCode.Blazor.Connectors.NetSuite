@@ -243,7 +243,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var g = "customrecord_deal.custrecord_customer";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select {g} as g0, {NullFlag(g)} as z0, min(customer_0.companyname) as d0, count(*) as m0, count(*) as n" +
-                $" from customrecord_deal {CustomerJoin} group by {g}, {NullFlag(g)} order by z0, d0, g0"));
+                $" from customrecord_deal {CustomerJoin} group by {g}, {NullFlag(g)} order by z0, 3, g0"));
 
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new object?[] { "3", "7", null }));
             Assert.That(result.Rows.Select(e => e.Keys[0].DisplayText), Is.EqualTo(new[] { "Acme", "Beta", "" }));
@@ -443,7 +443,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var result = await AggregateAsync(condition);
 
             var call = _h.Fake.SuiteQlCalls.Single();
-            Assert.That(call.Q, Is.EqualTo(SumByCustomerSelect + " order by m1 desc, z0, d0, g0"));
+            Assert.That(call.Q, Is.EqualTo(SumByCustomerSelect + " order by 5 desc, z0, 3, g0"));
             Assert.That((call.Limit, call.Offset), Is.EqualTo((1000, 0)));
             //返った順のまま
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new[] { "3", "7", "9" }));
@@ -463,7 +463,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by z0, d0, g0",
+                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by z0, 3, g0",
                 "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
             }));
             //HAVING で外れた行も含めた、条件に合った行数
@@ -486,7 +486,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by m1 desc, z0, d0, g0",
+                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by 5 desc, z0, 3, g0",
                 "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
                 SumByCustomerGroupCount + " having sum(customrecord_deal.custrecord_amount) > 100.5) c_l_b_agg",
             }));
@@ -514,7 +514,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " order by z0, d0, g0",
+                SumByCustomerSelect + " order by z0, 3, g0",
                 "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
                 SumByCustomerGroupCount + ") c_l_b_agg",
             }));

@@ -184,7 +184,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             //明細の表は transactionline の派生表、親の受注は transaction の派生表。明細の列の読み出し (レコードの GET) は出ない
             var q = SuiteQlQueries.Single();
-            Assert.That(q, Does.Contain("from (select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = 'SalesOrd' and tl.mainline = 'F' and tl.taxline = 'F') salesorder_item"));
+            Assert.That(q, Does.Contain("from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = 'SalesOrd' and tl.mainline = 'F' and tl.taxline = 'F') salesorder_item"));
             Assert.That(q, Does.Contain("from transaction nsh where nsh.type = 'SalesOrd') salesorder_0 "));
             Assert.That(q, Does.EndWith("order by salesorder_item.uniquekey desc"));
             Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Get && e.Path.StartsWith("/services/rest/record/v1/salesorder/")), Is.Empty);

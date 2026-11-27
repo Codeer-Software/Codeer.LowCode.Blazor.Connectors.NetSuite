@@ -254,17 +254,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             await NetSuiteMetadataFile.UpdateAsync(Writer(writer), _directory);
             var h = await StartAsync(metadataFile: ProjectFile);
             var before = await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer");
-            Assert.That(before!.Columns.Select(e => e.Name), Does.Not.Contain("custentity_rank"));
+            Assert.That(before!.Columns.Select(e => e.Name), Does.Not.Contain("custentity_sample_grade"));
 
             //NetSuite に項目が増えた (別のモックで同じデータソース名)
             var data = JsonNode.Parse(File.ReadAllText(MockHarness.DataPath))!;
-            data["records"]!["customer"]!["fields"]!.AsObject()["custentity_rank"] = JsonNode.Parse("""{ "type": "integer", "title": "Rank" }""");
+            data["records"]!["customer"]!["fields"]!.AsObject()["custentity_sample_grade"] = JsonNode.Parse("""{ "type": "integer", "title": "Rank" }""");
             var grown = await StartAsync(MockNetSuite.FromJson(data.ToJsonString()));
             await NetSuiteMetadataFile.UpdateAsync(Writer(grown), _directory);
 
-            Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer"))!.Columns.Select(e => e.Name), Does.Contain("custentity_rank"));
+            Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer"))!.Columns.Select(e => e.Name), Does.Contain("custentity_sample_grade"));
             Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName))!.Single(e => e.Name == "customer").Columns.Select(e => e.Name),
-                Does.Contain("custentity_rank"));
+                Does.Contain("custentity_sample_grade"));
         }
 
         [Test]

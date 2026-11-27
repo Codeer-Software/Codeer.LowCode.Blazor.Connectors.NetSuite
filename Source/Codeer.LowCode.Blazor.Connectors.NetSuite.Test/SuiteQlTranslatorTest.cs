@@ -19,6 +19,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             ["salesorder"] = Header("salesorder"),
             ["purchaseorder"] = Header("purchaseorder"),
             ["vendorbill"] = Header("vendorbill"),
+            ["creditmemo"] = Header("creditmemo"),
         };
 
         //取引のヘッダの定義 (読み替えを確かめるのに要る項目だけ)
@@ -31,6 +32,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             table.Fields.Add(new NetSuiteFieldDefinition { RestName = "department", Column = "department", Kind = NetSuiteFieldKind.Reference });
             table.Fields.Add(new NetSuiteFieldDefinition { RestName = "location", Column = "location", Kind = NetSuiteFieldKind.Reference });
             table.Fields.Add(new NetSuiteFieldDefinition { RestName = "createdDate", Column = "createddate", Kind = NetSuiteFieldKind.DateTime });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "total", Column = "total", Kind = NetSuiteFieldKind.Number });
+            table.Fields.Add(new NetSuiteFieldDefinition { RestName = "taxTotal", Column = "taxtotal", Kind = NetSuiteFieldKind.Number });
             return table;
         }
 
@@ -246,7 +249,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.Sql, Is.EqualTo(
                 "select customer.companyname as g0, case when customer.companyname is null then 1 else 0 end as z0, count(*) as m0, sum(customer.creditlimit) as m1, count(*) as n" +
                 " from customer where (customer.isinactive = 'F') group by customer.companyname, case when customer.companyname is null then 1 else 0 end" +
-                " having sum(customer.creditlimit) > 100.5 order by m1 desc, z0, g0"));
+                " having sum(customer.creditlimit) > 100.5 order by 4 desc, z0, g0"));
             Assert.That(select.Limit, Is.EqualTo(10));
             Assert.That(select.Offset, Is.EqualTo(0));
             Assert.That(select.Columns.Select(e => (e.Key, e.Kind, e.IsNumericExpression)), Is.EqualTo(new (string, NetSuiteFieldKind?, bool)[]
@@ -482,10 +485,52 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 " and salesorder.department = ?"));
         }
 
+        [TestCase("vendorbill", "VendBill")]
+        [TestCase("creditmemo", "CustCred")]
+        public async Task 符号が逆の取引のヘッダの合計と税はselectと条件と集計で符号を戻す(string table, string type)
+        {
+            var select = await TranslateAsync(
+                $"select \"{table}\".\"id\" as \"i\", \"{table}\".\"total\" as \"t\", \"{table}\".\"taxtotal\" as \"x\" from \"{table}\" where \"{table}\".\"total\" >= :p0",
+                new() { [":p0"] = 100m });
+            Assert.That(select.Sql, Is.EqualTo(
+                $"select {table}.id as i, (- {table}.total) as t, (- {table}.taxtotal) as x from (select nsh.id, nsh.total, nsh.taxtotal from transaction nsh where nsh.type = '{type}') {table}" +
+                $" where (- {table}.total) >= 100 order by {table}.id"));
+            var sum = await TranslateAsync($"select sum(\"{table}\".\"total\") as \"m0\" from \"{table}\"");
+            Assert.That(sum.Sql, Does.StartWith($"select sum((- {table}.total)) as m0 from "));
+        }
+
+        [TestCase("salesorder")]
+        [TestCase("purchaseorder")]
+        public async Task 符号が同じ取引と決まりの分からない取引のヘッダの合計はそのまま(string table)
+        {
+            var select = await TranslateAsync($"select \"{table}\".\"id\" as \"i\", \"{table}\".\"total\" as \"t\" from \"{table}\"");
+            Assert.That(select.Sql, Does.StartWith($"select {table}.id as i, {table}.total as t from "));
+        }
+
+        [Test]
+        public async Task 集計の項目の別名での並びはselectの項目の番号になりグループの項目の別名はそのまま()
+        {
+            var select = await TranslateAsync(
+                "select \"customer\".\"isinactive\" as \"g0\", count(*) as \"m0\", sum(\"customer\".\"id\") as \"m1\" from \"customer\" group by \"customer\".\"isinactive\"" +
+                " order by \"m1\" desc, \"m0\", \"g0\"");
+            Assert.That(select.Sql, Is.EqualTo(
+                "select customer.isinactive as g0, count(*) as m0, sum(customer.id) as m1 from customer group by customer.isinactive order by 3 desc, 2, g0"));
+        }
+
+        [Test]
+        public async Task 集計の式での並びはselectの項目の番号になりグループの式での並びはそのまま()
+        {
+            var select = await TranslateAsync(
+                "select \"customer\".\"isinactive\" as \"g0\", count(*) as \"m0\", sum(\"customer\".\"id\") as \"m1\" from \"customer\" group by \"customer\".\"isinactive\"" +
+                " order by sum(\"customer\".\"id\") desc, count(*), \"customer\".\"isinactive\"");
+            Assert.That(select.Sql, Is.EqualTo(
+                "select customer.isinactive as g0, count(*) as m0, sum(customer.id) as m1 from customer group by customer.isinactive order by 3 desc, 2, customer.isinactive"));
+        }
+
         // ---------------------------------------------------------------- 明細の表の符号 (transactionline は受注などで REST と符号が逆)
 
-        static string LineSource(string alias, string type)
-            => $"(select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '{type}' and tl.mainline = 'F' and tl.taxline = 'F') {alias}";
+        static string LineSource(string alias, string type, string columns)
+            => $"(select {string.Join(", ", columns.Split(' ').Select(e => "tl." + e))} from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '{type}' and tl.mainline = 'F' and tl.taxline = 'F') {alias}";
 
         [TestCase("salesorder_item", "SalesOrd")]
         [TestCase("invoice_item", "CustInvc")]
@@ -501,7 +546,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 new() { [":p0"] = 5m, [":p1"] = 1m, [":p2"] = 100m });
             Assert.That(select.Sql, Is.EqualTo(
                 $"select {table}.uniquekey as k, (- {table}.quantity) as q, {table}.rate as r, (- {table}.amount) as a," +
-                $" (- {table}.grossamt) as g, (- {table}.tax1amt) as t, TO_CHAR({table}.expectedshipdate, 'YYYY-MM-DD') as d from {LineSource(table, type)}" +
+                $" (- {table}.grossamt) as g, (- {table}.tax1amt) as t, TO_CHAR({table}.expectedshipdate, 'YYYY-MM-DD') as d from {LineSource(table, type, "uniquekey quantity rate amount grossamt tax1amt expectedshipdate")}" +
                 $" where (- {table}.quantity) >= 5 and {table}.rate > 1 and (- {table}.amount) < 100" +
                 $" order by (- {table}.amount) desc, {table}.uniquekey"));
             //種類は元の列の種類
@@ -520,7 +565,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 " group by \"salesorder_item\".\"item\" having sum(\"salesorder_item\".\"grossamt\") > 10");
             Assert.That(select.Sql, Is.EqualTo(
                 "select salesorder_item.item as g0, sum((- salesorder_item.quantity)) as m0, sum((- salesorder_item.amount)) as m1," +
-                " max(salesorder_item.rate) as m2, min((- salesorder_item.tax1amt)) as m3, count(*) as n from " + LineSource("salesorder_item", "SalesOrd") +
+                " max(salesorder_item.rate) as m2, min((- salesorder_item.tax1amt)) as m3, count(*) as n from " + LineSource("salesorder_item", "SalesOrd", "uniquekey item quantity amount rate tax1amt grossamt") +
                 " group by salesorder_item.item having sum((- salesorder_item.grossamt)) > 10"));
         }
 
@@ -533,7 +578,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 $" where \"{table}\".\"quantity\" >= :p0",
                 new() { [":p0"] = 5m });
             Assert.That(select.Sql, Is.EqualTo(
-                $"select {table}.quantity as q, {table}.amount as a, {table}.grossamt as g, {table}.tax1amt as t from {LineSource(table, type)}" +
+                $"select {table}.quantity as q, {table}.amount as a, {table}.grossamt as g, {table}.tax1amt as t from {LineSource(table, type, "quantity amount grossamt tax1amt uniquekey")}" +
                 $" where {table}.quantity >= 5 order by {table}.uniquekey"));
         }
 
@@ -544,7 +589,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 "select \"customer\".\"id\" as \"a\", sum(\"l\".\"amount\") as \"m0\" from \"customer\"" +
                 " inner join \"salesorder_item\" \"l\" on \"l\".\"item\" = \"customer\".\"id\" where \"customer\".\"creditlimit\" > 0 group by \"customer\".\"id\"");
             Assert.That(select.Sql, Is.EqualTo(
-                "select customer.id as a, sum((- l.amount)) as m0 from customer inner join " + LineSource("l", "SalesOrd") +
+                "select customer.id as a, sum((- l.amount)) as m0 from customer inner join " + LineSource("l", "SalesOrd", "uniquekey amount item") +
                 " on l.item = customer.id where customer.creditlimit > 0 group by customer.id"));
         }
 

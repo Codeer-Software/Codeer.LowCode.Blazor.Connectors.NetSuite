@@ -229,18 +229,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest
         {
             var designer = Launch();
             UpdateMetadata(designer);
-            Assert.That(Table(designer.GetTables(DataSource), "customer").Columns.Select(e => e.Name), Does.Not.Contain("custentity_rank"));
+            Assert.That(Table(designer.GetTables(DataSource), "customer").Columns.Select(e => e.Name), Does.Not.Contain("custentity_sample_grade"));
 
             //NetSuite 側で項目を足した (同じ URL で、データを差し替えたモックを立て直す)
-            await _mock.RestartAsync(MockServer.DataWithField("customer", "custentity_rank", "integer", "Rank"));
+            await _mock.RestartAsync(MockServer.DataWithField("customer", "custentity_sample_grade", "integer", "Rank"));
 
             //更新するまではファイルの定義のまま
-            Assert.That(Table(designer.GetTables(DataSource), "customer").Columns.Select(e => e.Name), Does.Not.Contain("custentity_rank"));
+            Assert.That(Table(designer.GetTables(DataSource), "customer").Columns.Select(e => e.Name), Does.Not.Contain("custentity_sample_grade"));
 
             UpdateMetadata(designer);
-            var rank = Column(Table(designer.GetTables(DataSource), "customer"), "custentity_rank");
+            var rank = Column(Table(designer.GetTables(DataSource), "customer"), "custentity_sample_grade");
             Assert.That(rank.NetTypeFullName, Is.EqualTo(typeof(long).FullName));
-            Assert.That(File.ReadAllText(_project.MetadataFile), Does.Contain("custentity_rank"));
+            Assert.That(File.ReadAllText(_project.MetadataFile), Does.Contain("custentity_sample_grade"));
         }
 
         sealed record FieldInfo(string Type, bool SaveAsUtc, bool IsRequired);

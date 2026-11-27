@@ -10,7 +10,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     /// </summary>
     static class NetSuiteSublistJson
     {
-        const string LineKey = "line";
+        internal const string LineKey = "line";
         const string RefNameSuffix = "_refName";
 
         /// <summary>行の JSON に入れる、読んだときにあった行の line の並び ("1,2,3")。NetSuite へは送らない。</summary>

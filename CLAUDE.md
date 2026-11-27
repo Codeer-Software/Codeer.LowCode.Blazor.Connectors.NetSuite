@@ -37,7 +37,7 @@ Source/
 ├── NetSuite.Mock/   # NetSuite のモック (ASP.NET Core・SQLite のインメモリ)。利用者が手元で起動して試す用。パッケージにしない
 │   ├── MockNetSuite.cs                # 定義・データ・トークンを持ち、REST の要求に応える
 │   ├── MockNetSuiteEndpoints.cs       # /services/rest/... の結び付け (MapMockNetSuite。テストは TestServer で同じものを立てる)
-│   ├── MockSuiteQl.cs                 # SuiteQL を SQLite で動かす (文の確認・ROWNUM / NUMTODSINTERVAL の書き換え・Oracle の関数)
+│   ├── MockSuiteQl.cs                 # SuiteQL を SQLite で動かす (文の確認・ROWNUM の書き換え・日時に日数の数を足す式・連携用のユーザーの時刻帯・Oracle の関数。NUMTODSINTERVAL は実物と同じく 400)
 │   ├── MockRecordType.cs              # mock-data.json の読み取りと値の変換
 │   ├── MockFileCabinet.cs             # File Cabinet (登録・属性・中身)・!attach / !detach・保存検索 (取引に付いたファイル。ページ送り)
 │   ├── MockOidc.cs                    # アプリのログイン用の OpenID Connect のプロバイダ (discovery・認可の画面・認可コード + PKCE・JWKS・PS256 の ID トークン)。相手は employee の行
@@ -147,13 +147,24 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   (利用者の文字列は埋めない)。LIKE のエスケープ文字は本体の制御文字 (U+0001) から `\` に置き換える
 - 表は、どの階層 (副問い合わせ・結合) でもメタ情報のファイルにあるもの (レコードと取引の明細の表) だけ。無ければ要求を送らずに `NetSuiteException` (`NotFound`。メタ情報の更新・デザインの配り直しを案内)
 - 結果: SuiteQL は値を文字列で返し、null の列を省く。select の項目を読んで、本体が付けた別名をキーに、列の種類に合わせた型で返す (本体は別名の大文字・小文字まで一致で探す)
-- 取引のレコード (salesorder など): from / join の表を `(select * from transaction where type = '<種別>') <別名>` に置き換える。
+- 取引のレコード (salesorder など): from / join の表を `(select nsh.<使う列>, ... from transaction nsh where nsh.type = '<種別>') <別名>` に置き換える
+  (列は文の中で使われているものだけ。`select *` の派生表は実物で一部の列を外から読むと 500 になる)。
+  ヘッダの部門 (department) と場所 (location) は `transaction` でなく取引の主の行 (`transactionline` の `mainline = 'T'`。取引に 1 行) が値を持つので、
+  使うときは派生表の中で主の行を結合して読む (`_mainLineColumns`。実物で REST と一致を確かめた取引・項目だけ)。
   種別は組み込みの対応表 (`SuiteQlTranslator._transactionTypes`。salesorder = SalesOrd ほか 16 種・大文字小文字を区別しない)。メタ情報の名前・定義・書き込みは REST のレコード名 (小文字) のまま
 - 明細の列 (`NetSuiteFieldKind.Sublist`。下記): SuiteQL の select から外し、主表の id を必ず読む (本体が select していなければ `主表.id as nsxid` を足して結果からは外す)。
   行ごとに `GET record/v1/{type}/{id}?expandSubResources=true` を同時実行の枠の中で並べて送り、明細を行の JSON 配列 (文字列) にして返す。
   主表の select の項目に素の列として書かれたときだけ受け付け、結合先の表・条件・並び・集計に出たら `NetSuiteException` (`SublistNotSupported`)
+- 日時の列: `別名.列` を `SYS_EXTRACT_UTC(別名.列)` にする (select・条件・並び・集計のどこでも)。SuiteQL の日時は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから扱う (時差を数で持たない)。
+  表が 1 つだけの文で別名なしに書かれた列 (Id のほかに条件が付いた書き込みの前の確認) は、先に `別名.列` にしてから読み替える
+- 本体が時差に使う `NUMTODSINTERVAL(n, '単位')` は SuiteQL に無い (実物で 400) ので、日数の数 `((n) / 1440)` などにして足す
+- 符号: SuiteQL の値が REST と逆になると実物で確かめた列は `(- 別名.列)` にして読む (select・条件・並び・集計で同じ式 = 一覧・詳細・集計で値が揃う)。
+  明細の表は `_reversedLineColumns` (受注・請求書・見積・商談の quantity / amount / grossamt / tax1amt)、ヘッダは `_reversedHeaderColumns` (仕入請求・クレジットメモの total / taxtotal)。
+  発注のヘッダの合計は取引によって同じものと逆のものがあり、決まりが分からないのでそのまま返す
+- 集計の並び: 集計の項目 (count / sum / avg / min / max) での並びは select の項目の番号にする (SuiteQL は集計の項目の別名・式での並びを受け付けない。グループの項目の別名は受け付ける)
 - 明細の表 (`<取引>_<明細の列>`。下記): from / join の表を
-  `(select tl.* from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>` に置き換える。
+  `(select tl.<使う列>, ... from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>` に置き換える
+  (`tl.*` の派生表は実物で外から集計すると 400 / 500 になる)。
   書き込み (insert / update / delete の対象) は `NetSuiteException` (`NotSupported`。読み取り専用・親の明細の列で書けと言う)
 
 明細の表 (明細をまたぐ検索・集計用。読み取り専用):
@@ -298,9 +309,38 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - 実アカウントで確かめていないことを「確認済み」と書かない
 - 公開リポジトリ。秘密鍵・Client ID・アカウント ID などの実物をコード・テスト・ドキュメントに書かない (テストの鍵はテストの中で生成する)
 
-## 未検証・未実装 (2026-11-13 時点。2026-11-20 に更新)
+## 実物で確かめたこと (2026-11-27。サンドボックス 1 つ)
 
-**NetSuite の実アカウントには一度もつないでいない。** テストは HTTP の偽物が相手。
+読み出しと、取引でないレコードの作成・更新を実物で確かめた。確かめた環境は 1 つだけなので、ほかの環境 (言語・時刻帯・通貨・子会社の構成が違うもの) で同じとは限らない。
+
+前提どおりだったもの:
+- 認証 (JWT の `scope` は配列で通る)・メタ情報の更新
+- SuiteQL の結果 (キーは小文字・null の列は省かれる・真偽は T / F)。別名も小文字で返る (コネクターは大文字小文字を区別せずに受ける)
+- 派生表での結合・ページング・集計、`ADD_MONTHS`、`TRUNC`、`LIKE ? escape '\'`
+- REST の明細の `line` = `transactionline.id`。`mainline = 'F' and taxline = 'F'` で品目の行だけになる (受注・請求書・見積・商談・受領)。`uniquekey` は一意
+- REST の形 (参照は `{id, refName}`・日時は `Z` つきで秒は無い・日付は `yyyy-MM-dd`)、メタデータの明細はその場の形で `line` を持つ・選択は `{id (enum), refName}`・複数選択は `{items: [...]}`
+- 取引の種別の値 (確かめた種別について)
+
+前提と違っていて直したもの (上の「SQL の読み替え」に書いた): 日時の時刻帯・`NUMTODSINTERVAL`・明細とヘッダの符号・`select *` / `tl.*` の派生表・ヘッダの部門と場所・集計の項目での並び。
+直した後、既存の受注で「詳細 (親の明細の列) = 一覧 (明細の表) = 集計」の数量・金額・税の一致、ヘッダの子会社・場所・部門・合計・税と REST の一致、日時が REST と同じ時点で読めること・日時の条件の境界を確かめた。
+
+分かったが対応していないもの:
+- **REST の項目名の小文字 = SuiteQL の列名、が成り立たない項目が多い** (取引のヘッダ・顧客・従業員など)。その項目をモジュールに置くと一覧が 400 / 500 になり、NetSuite はどの列かを言わないことがある。
+  → 読み出しの文が 400 / 500 で断られたときだけ、その文が使う列を 1 つずつ読んで、無い列を名指しするエラー (`NotSupported`) にする (`NetSuiteDbAccessor.FindUnknownColumnsAsync`)。
+  メタ情報の更新のときに全部の列を調べることはしない (要求の数と時間が大きく増える。無い列を含む文は 500 になり再試行で遅い)
+- **ワークフローでロックされた取引は REST の GET が 400 になる** (expand の有無・fields の指定によらない)。
+  → 明細の列を読むときに GET が 400 なら、明細の行を SuiteQL の `transactionline` から読んで REST と同じ形にする (`ReadLinesBySuiteQlAsync`。明細の表にしている明細だけ。値の読み替えは明細の表と同じ・参照の表示名は `BUILTIN.DF`)。
+  行の項目のうち `transactionline` に列が無いものは入らない (REST で読める取引より項目が少ない)。無い列は最初の 1 回に調べて接続が覚える (項目が多いと最初の 1 件に数十秒かかる)。
+  ロックされた取引の保存は NetSuite が断る (今の明細を REST で読めないので、そのエラーになる)
+- メタデータに項目の `readOnly` が出ない (読み取り専用の判定は 0 件になる)。顧客では、NetSuite が決める項目 (番号・作成日時・更新日時) を読んだ値のまま更新に入れても保存は通り、値は変わらなかった
+- % の項目 (税率など) は SuiteQL と REST で値が違う (桁の違いと見ているが確かめていない)
+- まだ確かめていないもの: ヘッダの class、発注の場所、仕入請求・仕入先クレジットの部門、明細の表にしていない取引の符号
+- Id のほかに条件が付いた書き込みの前の確認 (日時の条件) は、単体テストだけ。実物では確かめていない
+- 取引の作成・更新と明細の `replace` / `line` の動き、添付、アプリのログイン (OpenID Connect) は実物でまだ確かめていない
+
+## 未検証・未実装 (2026-11-13 時点。2026-11-27 に更新)
+
+実物で確かめたのは上のものだけ。下の一覧のうち上に書いていないものは、いまも HTTP の偽物とモックだけで確かめている。
 実際の応答・構文について裏が取れていない前提は `Docs/03_research_request.md` に質問として並べてある (回答が来たらコードの前提と突き合わせる)。特に不確かなもの:
 
 - JWT の `scope` クレームの形 (配列で送っている)

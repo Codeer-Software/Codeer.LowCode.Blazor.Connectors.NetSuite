@@ -193,10 +193,38 @@ namespace NetSuite.Mock
 
             tokens = RewriteRowNum(tokens);
             tokens = RewriteIntervals(tokens);
+            tokens = RewriteDisplayNames(tokens);
             tokens = AddOracleNullOrdering(tokens);
 
             var n = 0;
             return Join(tokens.Select(e => e.Kind == Kind.Param ? new Token(Kind.Word, "@p" + (n++).ToString(CultureInfo.InvariantCulture)) : e));
+        }
+
+        /// <summary>BUILTIN.DF (参照の表示名) の代わりに呼ぶ SQLite の関数の名前。引数は列名と値。</summary>
+        internal const string DisplayNameFunction = "NS_BUILTIN_DF";
+
+        //BUILTIN.DF(別名.列) / BUILTIN.DF(列) → NS_BUILTIN_DF('列', 別名.列)。ほかの形の引数はモックでは扱わない
+        static List<Token> RewriteDisplayNames(List<Token> tokens)
+        {
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsWord("BUILTIN")) continue;
+                var dot = NextNonSpace(tokens, i + 1);
+                var df = dot < 0 ? -1 : NextNonSpace(tokens, dot + 1);
+                var open = df < 0 ? -1 : NextNonSpace(tokens, df + 1);
+                if (open < 0 || !tokens[dot].IsSymbol(".") || !tokens[df].IsWord("DF") || !tokens[open].IsSymbol("(")) continue;
+                var close = MatchingClose(tokens, open);
+                var argument = tokens.Skip(open + 1).Take(close - open - 1).Where(e => e.Kind != Kind.Space).ToList();
+                var isColumn = (argument.Count == 1 && argument[0].IsIdentifier) ||
+                    (argument.Count == 3 && argument[0].IsIdentifier && argument[1].IsSymbol(".") && argument[2].IsIdentifier);
+                if (close < 0 || !isColumn) throw new MockSqlException("BUILTIN.DF: the mock supports only a column as the argument.");
+                var replaced = new List<Token> { new(Kind.Word, DisplayNameFunction), new(Kind.Symbol, "("), new(Kind.Text, "'" + argument[^1].Name.ToLowerInvariant().Replace("'", "''") + "'"), new(Kind.Symbol, ",") };
+                replaced.AddRange(argument);
+                replaced.Add(new(Kind.Symbol, ")"));
+                tokens = tokens.Take(i).Concat(replaced).Concat(tokens.Skip(close + 1)).ToList();
+                i += replaced.Count - 1;
+            }
+            return tokens;
         }
 
         //select * from (<Q>) where ROWNUM <= N → <Q> limit N (並べたあとの上位 N 行)

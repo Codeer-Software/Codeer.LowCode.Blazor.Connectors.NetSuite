@@ -55,6 +55,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         string RestUrl => Settings.ServiceUrl + "/services/rest";
 
+        /// <summary>明細の行の項目のうち、SuiteQL の transactionline に列が無いと分かったもの (REST で読めない取引の明細を SuiteQL から読むときに調べて覚える)。</summary>
+        internal ConcurrentDictionary<string, bool> UnknownLineColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary><see cref="UnknownLineColumns"/> を調べるのを 1 度に 1 つにする (同じ一覧の行が並んで同じ列を調べない)。調べ終えた明細は <see cref="CheckedLineSublists"/> に入る。</summary>
+        internal SemaphoreSlim UnknownLineColumnsLock { get; } = new(1, 1);
+        internal ConcurrentDictionary<string, bool> CheckedLineSublists { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         // ---------------------------------------------------------------- レコードの定義 (メタ情報の更新のときだけ読む)
 
         //取り込みを飛ばす失敗 (そのレコードが無い・読めない・SuiteQL の表が無い)。通信の失敗・認証の失敗はそのまま上げる (更新ごと止める)
@@ -70,8 +76,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var names = await FetchRecordTypesAsync();
             //止める失敗 (通信・認証) が出たら、まだ始めていないレコードは読まない (残りの全部が再試行をやり切るのを待たない)
             var fetched = new NetSuiteRecordDefinition?[names.Count];
+            //明細の行の定義 ($ref の先) は多くのレコードが同じものを指す。読めたものも無かったものも、この更新の間は 1 回だけ読む
+            var references = new ConcurrentDictionary<string, Lazy<Task<JsonElement?>>>(StringComparer.OrdinalIgnoreCase);
             await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = Settings.MaxConcurrency },
-                async (i, _) => fetched[i] = await FetchReadableRecordDefinitionAsync(names[i]));
+                async (i, _) => fetched[i] = await FetchReadableRecordDefinitionAsync(names[i], references));
             var records = fetched.OfType<NetSuiteRecordDefinition>()
                 .GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).Select(e => e.First()).ToList();
             //明細の表と同じ名前のレコードは入れない (その名前は読み取り専用の明細の表)
@@ -107,7 +115,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         //取り込むレコードなら定義 (表名は小文字)。取り込まないなら null
-        async Task<NetSuiteRecordDefinition?> FetchReadableRecordDefinitionAsync(string recordType)
+        async Task<NetSuiteRecordDefinition?> FetchReadableRecordDefinitionAsync(string recordType, ConcurrentDictionary<string, Lazy<Task<JsonElement?>>> references)
         {
             var table = recordType.ToLowerInvariant();
             if (!NetSuiteRecordDefinition.IsCatalogName(recordType) || !SuiteQlTranslator.IsIdentifier(table)) return null;
@@ -115,7 +123,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 //取引は対応表で transaction の表に読み替える。ほかは SuiteQL に同じ名前の表があるものだけ (対応表に無い取引は SuiteQL の表が無いので入らない)
                 if (SuiteQlTranslator.GetTransactionType(table) == null) await QuerySuiteQlAsync($"select id from {table}", new(), 1, 0);
-                return await FetchRecordDefinitionAsync(recordType, table);
+                return await FetchRecordDefinitionAsync(recordType, table, references);
             }
             catch (NetSuiteException e) when (IsUnreadable(e))
             {
@@ -126,28 +134,33 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// <summary>レコード種別 1 つの定義を NetSuite から読む。</summary>
         /// <param name="recordType">metadata-catalog の名前。</param>
         /// <param name="table">定義の名前 (表名)。</param>
-        internal async Task<NetSuiteRecordDefinition> FetchRecordDefinitionAsync(string recordType, string table)
+        /// <param name="references">$ref の先の定義を覚えておく所 (何度も読むメタ情報の更新用)。null なら毎回読む。</param>
+        internal async Task<NetSuiteRecordDefinition> FetchRecordDefinitionAsync(string recordType, string table, ConcurrentDictionary<string, Lazy<Task<JsonElement?>>>? references = null)
         {
             using var json = await GetSchemaAsync(recordType);
             //明細の行の定義 ($ref の先) は同じ metadata-catalog から読む。無ければその明細は列にしない
-            return await NetSuiteRecordDefinition.FromJsonSchemaAsync(table, json.RootElement, async name =>
+            return await NetSuiteRecordDefinition.FromJsonSchemaAsync(table, json.RootElement,
+                name => references == null ? FetchReferenceAsync(name) : references.GetOrAdd(name, e => new Lazy<Task<JsonElement?>>(() => FetchReferenceAsync(e))).Value);
+        }
+
+        //$ref の先の定義。読めなければ null (通信・認証の失敗はそのまま上げる)
+        async Task<JsonElement?> FetchReferenceAsync(string name)
+        {
+            try
             {
-                try
-                {
-                    using var target = await GetSchemaAsync(name);
-                    return target.RootElement.Clone();
-                }
-                catch (NetSuiteException e) when (IsUnreadable(e))
-                {
-                    //明細の定義が読めないだけで、レコードごと使えなくしない
-                    return null;
-                }
-                catch (JsonException)
-                {
-                    //JSON でない本文も同じ
-                    return null;
-                }
-            });
+                using var target = await GetSchemaAsync(name);
+                return target.RootElement.Clone();
+            }
+            catch (NetSuiteException e) when (IsUnreadable(e))
+            {
+                //明細の定義が読めないだけで、レコードごと使えなくしない
+                return null;
+            }
+            catch (JsonException)
+            {
+                //JSON でない本文も同じ
+                return null;
+            }
         }
 
         async Task<JsonDocument> GetSchemaAsync(string name)
