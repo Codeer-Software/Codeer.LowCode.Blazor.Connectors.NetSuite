@@ -128,6 +128,75 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(names, Is.EqualTo(AllTables));
         }
 
+        class ProgressList : IProgress<NetSuiteMetadataProgress>
+        {
+            public List<NetSuiteMetadataProgress> Items { get; } = new();
+            public Action<NetSuiteMetadataProgress>? OnReport { get; set; }
+
+            public void Report(NetSuiteMetadataProgress value)
+            {
+                lock (Items) Items.Add(value);
+                OnReport?.Invoke(value);
+            }
+        }
+
+        [Test]
+        public async Task UpdateAsyncは最初に数を知らせ_レコード種別を1つ読み終えるたびに名前と数を知らせる()
+        {
+            var h = await StartAsync();
+            var progress = new ProgressList();
+
+            await NetSuiteMetadataFile.UpdateAsync(Writer(h), _directory, progress);
+
+            var first = progress.Items[0];
+            Assert.That((first.DataSourceName, first.Completed, first.RecordType), Is.EqualTo((TestConnections.DataSourceName, 0, (string?)null)));
+            Assert.That(first.Total, Is.GreaterThan(1));
+            var rest = progress.Items.Skip(1).ToList();
+            //取り込まなかったレコード種別も含めて、全部を 1 回ずつ
+            Assert.That(rest, Has.Count.EqualTo(first.Total));
+            Assert.That(rest.Select(e => e.Total), Is.All.EqualTo(first.Total));
+            Assert.That(rest.Select(e => e.Completed).OrderBy(e => e), Is.EqualTo(Enumerable.Range(1, first.Total)));
+            Assert.That(rest.Select(e => e.RecordType), Is.Unique.And.None.Null);
+            Assert.That(rest.Select(e => e.RecordType!.ToLowerInvariant()), Is.SupersetOf(new[] { "customer", "salesorder" }));
+        }
+
+        [Test]
+        public async Task UpdateAsyncを途中で中止するとOperationCanceledExceptionになりファイルは前のまま_残りのレコード種別は読まない()
+        {
+            var h = await StartAsync();
+            await NetSuiteMetadataFile.UpdateAsync(Writer(h), _directory);
+            var before = File.ReadAllBytes(FilePath);
+            var stamp = File.GetLastWriteTimeUtc(FilePath);
+            //1 つずつ読ませて、最初の 1 つを読み終えたところで中止する
+            h.Connection.Settings.MaxConcurrency = 1;
+            using var cancellation = new CancellationTokenSource();
+            var progress = new ProgressList { OnReport = e => { if (e.Completed == 1) cancellation.Cancel(); } };
+
+            Assert.CatchAsync<OperationCanceledException>(() => NetSuiteMetadataFile.UpdateAsync(Writer(h), _directory, progress, cancellation.Token));
+
+            Assert.That(File.ReadAllBytes(FilePath), Is.EqualTo(before));
+            Assert.That(File.GetLastWriteTimeUtc(FilePath), Is.EqualTo(stamp));
+            //中止の合図より前に始めていたものだけが読み終わる
+            Assert.That(progress.Items[0].Total, Is.GreaterThan(1));
+            Assert.That(progress.Items.Skip(1).Select(e => e.Completed), Is.EqualTo(new[] { 1 }));
+            //中止のあとも、同じファイルをもう一度更新できる
+            await NetSuiteMetadataFile.UpdateAsync(Writer(h), _directory);
+        }
+
+        [Test]
+        public async Task UpdateAsyncは始める前に中止されていれば要求を送らない()
+        {
+            var h = await StartAsync();
+            var requests = h.Recorder.Requests.Count;
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+
+            Assert.CatchAsync<OperationCanceledException>(() => NetSuiteMetadataFile.UpdateAsync(Writer(h), _directory, null, cancellation.Token));
+
+            Assert.That(h.Recorder.Requests.Count, Is.EqualTo(requests));
+            Assert.That(File.Exists(FilePath), Is.False);
+        }
+
         [Test]
         public async Task 明細の表は対応表の取引の品目の明細だけで_ほかの明細は表にしない()
         {

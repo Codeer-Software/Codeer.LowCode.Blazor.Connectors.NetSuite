@@ -70,7 +70,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
             }
         }
 
-        static async void UpdateMetadata(DesignerEnvironment environment)
+        //更新の間は進み具合の画面 (モーダル) を出して、ほかの操作をさせない。画面から中止できる
+        static void UpdateMetadata(DesignerEnvironment environment)
         {
             try
             {
@@ -83,10 +84,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
                     environment.ShowToast(IsJapanese ? "NetSuite のデータソースがありません。" : "There is no NetSuite data source.", false);
                     return;
                 }
-                foreach (var connection in connections) await NetSuiteMetadataFile.UpdateAsync(connection, directory);
 
-                environment.RefreshDatabase();
-                environment.ShowToast(IsJapanese ? "NetSuite のメタ情報を更新しました。" : "NetSuite metadata has been updated.", true);
+                var window = new NetSuiteMetadataUpdateWindow(connections, directory, IsJapanese);
+                window.ShowDialog();
+
+                //データソースが複数あると、途中で止めても先に終えた分のファイルは書き換わっている
+                if (window.UpdatedCount != 0) environment.RefreshDatabase();
+                if (window.Error != null) MessageWindow.Show(window.Error.Message, "Error");
+                else if (window.IsCanceled) environment.ShowToast(IsJapanese ? "NetSuite のメタ情報の更新を中止しました。" : "Updating NetSuite metadata was canceled.", false);
+                else environment.ShowToast(IsJapanese ? "NetSuite のメタ情報を更新しました。" : "NetSuite metadata has been updated.", true);
             }
             catch (Exception e)
             {

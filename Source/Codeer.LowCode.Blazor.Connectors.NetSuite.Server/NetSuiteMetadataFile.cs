@@ -101,14 +101,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// </summary>
         /// <param name="connection">NetSuite への接続。</param>
         /// <param name="projectDirectory">デザインのプロジェクトのフォルダ。</param>
-        public static async Task UpdateAsync(NetSuiteConnection connection, string projectDirectory)
+        /// <param name="progress">進み具合を知らせる先 (レコード種別を 1 つ読み終えるたび)。</param>
+        /// <param name="cancellationToken">中止の合図。中止すると OperationCanceledException になり、ファイルは変えない。</param>
+        public static async Task UpdateAsync(NetSuiteConnection connection, string projectDirectory, IProgress<NetSuiteMetadataProgress>? progress = null, CancellationToken cancellationToken = default)
         {
             var fileName = GetFileName(connection.Settings.Name);
             var updateLock = _updateLocks.GetOrAdd(Path.Combine(Path.GetFullPath(projectDirectory), fileName), _ => new SemaphoreSlim(1, 1));
-            await updateLock.WaitAsync();
+            await updateLock.WaitAsync(cancellationToken);
             try
             {
-                var records = await connection.FetchRecordDefinitionsAsync();
+                var records = await connection.FetchRecordDefinitionsAsync(progress, cancellationToken);
                 var bytes = Serialize(records);
                 //書く内容を読み直して、同じ定義になることを確かめてから書く
                 var written = Parse(bytes, fileName);

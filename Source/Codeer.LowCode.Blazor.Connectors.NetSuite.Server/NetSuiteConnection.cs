@@ -71,15 +71,26 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// 取り込むのは、取引の対応表にある取引と、SuiteQL に同じ名前の表があるレコード (コネクターが一覧・検索で読めるもの)。
         /// 対応表に無い取引・SuiteQL の表が無いレコード・定義が読めないレコードは入れない。取引の後ろに、その明細の表を並べる。表名は小文字。
         /// </summary>
-        internal async Task<List<NetSuiteRecordDefinition>> FetchRecordDefinitionsAsync()
+        /// <param name="progress">レコード種別を 1 つ読み終えるたびに知らせる先 (取り込まなかったものも含む)。</param>
+        /// <param name="cancellationToken">中止の合図。まだ始めていないレコード種別を読まずに OperationCanceledException で終わる (送った要求は応答まで待つ)。</param>
+        internal async Task<List<NetSuiteRecordDefinition>> FetchRecordDefinitionsAsync(IProgress<NetSuiteMetadataProgress>? progress = null, CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var names = await FetchRecordTypesAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new NetSuiteMetadataProgress(Settings.Name, 0, names.Count, null));
+            var completed = 0;
             //止める失敗 (通信・認証) が出たら、まだ始めていないレコードは読まない (残りの全部が再試行をやり切るのを待たない)
             var fetched = new NetSuiteRecordDefinition?[names.Count];
             //明細の行の定義 ($ref の先) は多くのレコードが同じものを指す。読めたものも無かったものも、この更新の間は 1 回だけ読む
             var references = new ConcurrentDictionary<string, Lazy<Task<JsonElement?>>>(StringComparer.OrdinalIgnoreCase);
-            await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = Settings.MaxConcurrency },
-                async (i, _) => fetched[i] = await FetchReadableRecordDefinitionAsync(names[i], references));
+            await Parallel.ForEachAsync(Enumerable.Range(0, names.Count), new ParallelOptions { MaxDegreeOfParallelism = Settings.MaxConcurrency, CancellationToken = cancellationToken },
+                async (i, _) =>
+                {
+                    fetched[i] = await FetchReadableRecordDefinitionAsync(names[i], references);
+                    progress?.Report(new NetSuiteMetadataProgress(Settings.Name, Interlocked.Increment(ref completed), names.Count, names[i]));
+                });
+            cancellationToken.ThrowIfCancellationRequested();
             var records = fetched.OfType<NetSuiteRecordDefinition>()
                 .GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).Select(e => e.First()).ToList();
             //明細の表と同じ名前のレコードは入れない (その名前は読み取り専用の明細の表)

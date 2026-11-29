@@ -239,7 +239,9 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - `netsuite.<データソース名>.metadata.json` (名前は文字 (日本語なども含む)・数字と `_` `-` `.` 以外を `_` に。OS に依らない)。デザインのプロジェクトのサーバー専用ファイル (core の `WriteProjectServerFile` / `ReadProjectServerFile`)。
   App.zip に入って配られ、Web アプリは `GetServerFile` で読む (画面へ送るデザインには載らない)。中身はレコードと項目の定義だけ (接続の情報・鍵は入らない)
 - 出所は 2 つ: `FromProject(プロジェクトのフォルダ)` (デザイナ) / `FromDeployedDesign(デザインの配置先 = DesignFileDirectory)` (Web アプリ)。どちらも必須 (NetSuite から直接読む口は無い)
-- 書き出し `UpdateAsync(接続, プロジェクトのフォルダ)`: レコード種別の一覧 (`GET record/v1/metadata-catalog`) の全部から、SuiteQL で読めるレコード (`select id from <名前>` を 1 件で試す) と取引の対応表にある取引を取り込む。
+- 書き出し `UpdateAsync(接続, プロジェクトのフォルダ, 進み具合の知らせ先, 中止の合図)`: 進み具合 (`NetSuiteMetadataProgress`) はレコード種別を 1 つ読み終えるたび (最初に数だけを 1 回)。
+  中止はまだ始めていないレコード種別を読まずに `OperationCanceledException` (送った要求は応答まで待つ・ファイルは変えない)。デザイナは `NetSuiteMetadataUpdateWindow` (モーダル) で出す。
+  レコード種別の一覧 (`GET record/v1/metadata-catalog`) の全部から、SuiteQL で読めるレコード (`select id from <名前>` を 1 件で試す) と取引の対応表にある取引を取り込む。
   表名は一覧の名前の小文字。定義が読めない・SuiteQL に表が無い (400 / 403 / 404) ものは飛ばし、それ以外の失敗は止めて前のファイルを残す。名前順・明細の表は親の後ろ。同じファイルへの更新はプロセスの中で順に
 - 読み込みの持ち方: 出所 + ファイルごとに解釈した結果を static に 1 つ持つ (変えない値なので並行に読んでよい)。配られたデザインは App.zip の更新日時と大きさが変わったときだけ開き直す (要求ごとに zip を開かない)。
   プロジェクトはファイルの中身を読んで前と同じなら解釈し直さない。アクセサは 1 回の操作の中で同じ中身を使う
