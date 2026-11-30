@@ -68,6 +68,7 @@
     },
     {
       "LoginName": "メール",
+      "ExternalLoginName": "Id",
       "DisplayName": "表示名",
       "Name": "LoginAccount",
       "TypeFullName": "Codeer.LowCode.Blazor.Extras.Designs.LoginAccountContractFieldDesign"

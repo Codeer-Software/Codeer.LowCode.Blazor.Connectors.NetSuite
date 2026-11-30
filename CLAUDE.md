@@ -27,6 +27,7 @@ Source/
 │   ├── NetSuiteSublistJson.cs         # 明細の列の値 (行の JSON 配列) と REST の明細の本文の変換・更新の差分
 │   ├── NetSuiteAttachments.cs         # 添付の列 (files) の値の解釈 (足す base64 / 外す deleted)・読んだファイルの JSON
 │   ├── NetSuiteAttachmentFile.cs      # ダウンロードの結果 (GetAttachmentAsync が返す)
+│   ├── NetSuiteLoginProvider.cs       # アプリのログインを NetSuite のアカウントで (Extras の外部ログインの口 IExternalLoginProvider の NetSuite 版)。本人 = sub の従業員の internal ID
 │   └── NetSuiteException.cs
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite/   # 画面用 (Razor クラスライブラリ・net8)。取引の添付ファイルのフィールド (Kintone の添付と同じ作り)
 │   ├── NetSuiteAttachmentsFieldDesign.cs / NetSuiteAttachmentsFieldData.cs / NetSuiteAttachmentsField.cs / NetSuiteAttachmentsFieldComponent.razor
@@ -43,14 +44,14 @@ Source/
 │   ├── MockOidc.cs                    # アプリのログイン用の OpenID Connect のプロバイダ (discovery・認可の画面・認可コード + PKCE・JWKS・PS256 の ID トークン)。相手は employee の行
 │   └── mock-data.json                 # 既定の定義と初期データ (架空のサンプル)。利用者向けの説明は Docs/NetSuiteMock.md
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.Test/   # NUnit。HTTP は偽物 (Harness/FakeNetSuite) とモック (Harness/MockHarness = モック + 本物のコネクター + 本体の ModuleDataIO)
-│                                    # Extras.Server を参照するのはテストだけ (MockLoginAccountTest = Extras の LoginAccountStore の SQL がコネクターを通るか)
+│                                    # MockLoginAccountTest = Extras の LoginAccountStore の SQL がコネクターを通るか
 ├── Example/                         # サンプル (パッケージにしない)。動かし方は Docs/Example.md
 │   ├── LowCodeApp.Designer/         # コネクターを組み込んだデザイナ (WPF・net8)。結線の見本 (App.xaml.cs / DbAccessorFactory.cs) 兼 GUI テストの対象。Design の AppUser のため Extras.Designer も組み込む
 │   ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。Starter の Cookie ホストを StarterTool export-app で書き出したもの
 │   │                                # テンプレートとの違い: DataService.cs の NetSuiteDbAccessor の結線 (メタ情報は配られたデザインから・NetSuite プロパティ)・.Server と無印の ProjectReference・
 │   │                                # 添付ファイル (NetSuiteFieldsInitializer の呼び出し 2 か所・Controllers/NetSuiteAttachmentsController.cs・ExceptionHandlerUtils の添付の文言)・appsettings (Main = SQLite / NetSuite)・パッケージの版 (公開済みの版)
 │   │                                # NetSuite の接続文字列は appsettings に書かない (環境変数 ConnectionStrings__NetSuite)
-│   ├── Design/                      # デザインのプロジェクト。Customer / Subsidiary / CustomRecordSample / Item / SalesOrder (+ 行 SalesOrderItem。添付ファイル Files は詳細と一覧) / SalesOrderLine (明細の表) / Employee (NetSuite)・AppUser (SQLite。メールの列 = 外部ログイン名)・ServerFiles/netsuite.NetSuite.metadata.json (モックから書き出したメタ情報。テストが一致を確かめる)
+│   ├── Design/                      # デザインのプロジェクト。Customer / Subsidiary / CustomRecordSample / Item / SalesOrder (+ 行 SalesOrderItem。添付ファイル Files は詳細と一覧) / SalesOrderLine (明細の表) / Employee (NetSuite)・AppUser (SQLite。NetSuite従業員ID の列 = 外部ログイン名)・ServerFiles/netsuite.NetSuite.metadata.json (モックから書き出したメタ情報。テストが一致を確かめる)
 │   └── Data/main.sql                # ログインするユーザーの表と admin / admin・NetSuite でだけ入るユーザー (モックの従業員 1 のメール)
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest/   # NUnit のブラウザテスト (ヘッドレス Chrome)。Example の Web アプリを別プロセスで起動して操作する
 │   ├── Harness/MockServer.cs          # モックをこのプロセスの Kestrel で 127.0.0.1 の空きポートに立てる・モックのデータを SuiteQL で確かめる
@@ -291,8 +292,11 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - **一括の追加の途中失敗は `NetSuiteException.CreatedIds` に作成済みの internal ID を入れる** (2026-11-20。レビュー指摘 3)。メッセージにも作成済み・失敗した 1 件 (結果不明ならそう書く)・送っていない件数。
   Example の `ExceptionHandlerUtils` が本番で Kind ごとの日本語の定型文 + 作成済みの ID + リクエスト Id にする。書き込みへの 503 は `ServiceUnavailable` のままにし、Example の文言で「保存されていないことを確かめてから」と書く
   (処理が始まっていないと言い切れる資料が無い)
-- **アプリのログインに NetSuite のアカウントを使うのは、Extras の汎用 OpenID Connect (`OidcLogins` に 1 件)。** コネクターに NetSuite 専用のログインのクラスを作らない・ホストのコードを変えない。
-  方式 1 = ユーザーモジュールは DB のまま、メールを契約の `ExternalLoginName` と突き合わせる。方式 2 = ユーザーモジュールを NetSuite の `employee` にする (`LoginName` = メール。パスワード・有効フラグ・セッションの印なし。
+- **アプリのログインに NetSuite のアカウントを使うのは、コネクターの `NetSuiteLoginProvider` (`.Server`。2026-11-30 オーナー指示で汎用 OIDC から切り替え)。**
+  Extras の Entra / Google と同じ外部ログインの口 (`IExternalLoginProvider`) の NetSuite 版で、コントローラーは持たない。ホストは対応表 (ExternalLoginTable) に 1 行と設定 `NetSuiteLogin` (ClientId / ClientSecret / ServiceUrl)。
+  `.Server` はこのために Extras.Server に依存する。本人は ID トークンの `sub` (実物で「ロールの ID;従業員の internal ID」) の従業員の internal ID = ユーザー名。
+  メールは突き合わせに使わない (実物は `email_verified` が false。汎用 OIDC は未検証のメールを断る)。同じ人が別のロールで入っても同じユーザー。
+  方式 1 = ユーザーモジュールは DB のまま、従業員の internal ID を契約の `ExternalLoginName` の列と突き合わせる。方式 2 = ユーザーモジュールを NetSuite の `employee` にする (`ExternalLoginName` = Id、`LoginName` = メール。パスワード・有効フラグ・セッションの印なし。
   セッションの印は Extras が Id の列の型を DB に直接つないで調べるので使えない)。方式 2 はホストが `LoginAccountStore` に `NetSuiteDbAccessor` で包んだものを渡す必要がある。
   Example は `DataService.ModuleDbAccess` (包んだもの) を `ModuleDataIO`・`LoginAccountStore`・`PasswordLogin`・Extras の機能に渡し、一時ファイル・`ClearAsync`・Dispose は具象の `DbAccess` のまま (2026-11-20。Extras の変更は要らなかった)
 
@@ -338,7 +342,15 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - % の項目 (税率など) は SuiteQL と REST で値が違う (桁の違いと見ているが確かめていない)
 - まだ確かめていないもの: ヘッダの class、発注の場所、仕入請求・仕入先クレジットの部門、明細の表にしていない取引の符号
 - Id のほかに条件が付いた書き込みの前の確認 (日時の条件) は、単体テストだけ。実物では確かめていない
-- 取引の作成・更新と明細の `replace` / `line` の動き、添付、アプリのログイン (OpenID Connect) は実物でまだ確かめていない
+- 取引の作成・更新と明細の `replace` / `line` の動き、添付は実物でまだ確かめていない
+
+アプリのログイン (2026-11-30。`NetSuiteLoginProvider`・方式 1):
+- NetSuite で認証 (パスワード・MFA・同意) → `/signin-netsuite` → アプリのユーザー (AppUser の行) としてログインし、受注の一覧が開くまで通った
+- ASP.NET Core の OpenID Connect の既定のままで通った: `response_mode=form_post`・トークンの要求 (secret を本文で送る。discovery は `client_secret_basic` / `none` しか書いていない)・
+  `issuer` (`https://system.netsuite.com`。discovery の値と比べるので通る)・PS256 の署名・`at_hash`
+- ID トークンのクレーム: `sub`・`email`・`email_verified` (false)・`aud`・`azp`・`scope`・`iss`・`exp`・`iat`・`nonce`・`jti`・`at_hash`。名前のクレームは無い。
+  `sub` は「ロールの ID;従業員の internal ID」(後半が従業員の ID と一致することを確かめた。前半がロールの ID というのは値からの推定)
+- データの読み書きはログインした人のトークンではなく、データソースの M2M の権限のまま (作りどおり)
 
 ## 未検証・未実装 (2026-11-13 時点。2026-11-27 に更新)
 
@@ -355,9 +367,6 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - REST の項目名の小文字 = SuiteQL の列名、が成り立つ範囲
 - 集計で本体が書く Oracle の式 (`TRUNC` / `ADD_MONTHS` / `NUMTODSINTERVAL`・派生表) を SuiteQL が受け付けるか
 - 書き込みへの 5xx のうち、実行されていないと言えるもの (いまは 503 だけをそう扱っている)
-- アプリのログイン (OpenID Connect。公開の仕様とモックだけで確かめた): ID トークンの `iss` (`https://system.netsuite.com` という情報) が discovery の `issuer` と違うと ASP.NET Core の検証で落ちる。
-  PS256 の署名・`at_hash` の検証 (落ちるという未確認の報告あり)・返るクレーム (`email` が入るか・`email_verified` が無いか)・`response_mode=form_post` を受け付けるか。
-  `iss` や `at_hash` で落ちたら、`OidcLoginProvider` を継承したクラスで `Configure` を上書きして検証を合わせる (そのときはコネクターかアプリのどちらに置くかを決める)
 
 明細と取引のレコードは、モック (NetSuite.Mock) を相手にしか確かめていない。実アカウントで裏が取れていないもの:
 

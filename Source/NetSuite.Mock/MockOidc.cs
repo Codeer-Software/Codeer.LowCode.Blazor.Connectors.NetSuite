@@ -57,7 +57,7 @@ namespace NetSuite.Mock
                 WriteArray(w, "subject_types_supported", "public");
                 WriteArray(w, "id_token_signing_alg_values_supported", "PS256");
                 WriteArray(w, "scopes_supported", "openid", "email");
-                WriteArray(w, "claims_supported", "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "email");
+                WriteArray(w, "claims_supported", "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "email", "email_verified");
                 WriteArray(w, "code_challenge_methods_supported", "S256");
                 WriteArray(w, "token_endpoint_auth_methods_supported", "client_secret_basic", "client_secret_post");
                 w.WriteEndObject();
@@ -305,6 +305,8 @@ namespace NetSuite.Mock
                 if (code.Nonce != null) w.WriteString("nonce", code.Nonce);
                 w.WriteString("at_hash", Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(accessToken))[..16]));
                 if (code.Email && code.EmployeeEmail != null) w.WriteString("email", code.EmployeeEmail);
+                //実物は email_verified を false で返す
+                if (code.Email && code.EmployeeEmail != null) w.WriteBoolean("email_verified", false);
                 w.WriteEndObject();
             });
             var signingInput = Base64Url(header) + "." + Base64Url(payload);

@@ -1,3 +1,4 @@
+using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Extras.Server.Auth;
 
 using LowCodeApp.Server.Infrastructure;
@@ -17,6 +18,7 @@ namespace LowCodeApp.Server.Extras
             if (config.EntraLogin.IsConfigured) list.Add(new EntraLoginProvider(config.EntraLogin));
             if (config.GoogleLogin.IsConfigured) list.Add(new GoogleLoginProvider(config.GoogleLogin));
             if (config.CognitoLogin.IsConfigured) list.Add(new CognitoLoginProvider(config.CognitoLogin));
+            if (config.NetSuiteLogin.IsConfigured) list.Add(new NetSuiteLoginProvider(config.NetSuiteLogin));
             //汎用 OpenID Connect (Keycloak / Auth0 / LINE 等) は複数置ける。Name が URL とボタンの識別になる
             foreach (var e in config.OidcLogins)
             {

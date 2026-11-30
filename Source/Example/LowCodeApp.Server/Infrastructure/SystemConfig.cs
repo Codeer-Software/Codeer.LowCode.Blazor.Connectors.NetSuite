@@ -8,6 +8,7 @@ using Codeer.LowCode.Blazor.Extras.Server.FileManagement;
 using Codeer.LowCode.Blazor.Extras.Server.Auth;
 using Codeer.LowCode.Blazor.Extras.Server.AuditLog;
 using Codeer.LowCode.Blazor.Extras.Server.WebApi;
+using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 
 namespace LowCodeApp.Server.Infrastructure
 {
@@ -51,6 +52,8 @@ namespace LowCodeApp.Server.Infrastructure
         public GoogleLoginSettings GoogleLogin { get; set; } = new();
         public CognitoLoginSettings CognitoLogin { get; set; } = new();
         public OidcLoginSettings[] OidcLogins { get; set; } = [];
+        //NetSuite のアカウントでのログイン (コネクターの NetSuiteLoginProvider)
+        public NetSuiteLoginSettings NetSuiteLogin { get; set; } = new();
         //MAUI アプリがシステムブラウザで外部 IdP にログインした後に戻る URL。MAUI 側の appsettings (Server:LoginCallbackUrl) と一致させる
         public string MobileLoginCallbackUrl { get; set; } = string.Empty;
         //認証アプリ (TOTP) の二要素認証の表示用 Issuer

@@ -322,63 +322,62 @@ public async Task<IActionResult> DownloadAsync(string? module, string? id, strin
 
 ## NetSuite のアカウントでログインする
 
-NetSuite は OpenID Connect のプロバイダになれます。アプリの外部ログイン (Extras の `OidcLogins`) に NetSuite を 1 件書くと、
-ログイン画面に「NetSuite」のボタンが出て、NetSuite のアカウントでアプリにログインできます。コネクターに専用のクラスはありません (汎用の OpenID Connect の設定です)。
+NetSuite は OpenID Connect のプロバイダになれます。コネクターの `NetSuiteLoginProvider` (`.Server`) をアプリの外部ログインの対応表に足すと、
+ログイン画面に「NetSuite」のボタンが出て、NetSuite のアカウントでアプリにログインできます (Extras の Entra ID / Google と同じ外部ログインの口 `IExternalLoginProvider` の NetSuite 版)。
+
+**本人は従業員の internal ID で決めます。メールは突き合わせに使いません。**
+NetSuite の ID トークンの `sub` は「ロールの ID;従業員の internal ID」で、`email_verified` は `false` で返ります (確かめられたメールとして扱えない)。
+そこで `sub` の従業員の internal ID をユーザー名 (アプリのユーザーと突き合わせる値) にします。同じ人が別のロールでログインしても同じユーザーになります。
 
 ログインした人をアプリのどのユーザーにするかで、2 つの方式があります。
 
 | | 方式 1: ユーザーの表は DB | 方式 2: NetSuite の従業員をユーザーにする |
 |---|---|---|
 | ユーザーモジュール | DB の表 (`AppUser` など) | NetSuite の `employee` のモジュール |
-| 突き合わせ | NetSuite のメールと、ユーザーの表の外部ログイン名の列 | NetSuite のメールと、従業員のメール |
+| 突き合わせ | 従業員の internal ID と、ユーザーの表の外部ログイン名の列 | 従業員の internal ID と、従業員の Id |
 | ユーザーの登録 | アプリの側で行を作る (行の無い人はログインできない) | 要らない (NetSuite の従業員がそのままユーザー) |
 | パスワードのログイン | 併用できる | できない (パスワードの列を持たない) |
 | セッションの失効 (DbColumnSessionStamp) | 使える | 使えない |
 
 ### NetSuite 側の準備
 
-公開されている仕様に沿って書いています。実アカウントではまだ確かめていません。
-
 - **機能を有効にする**: OAuth 2.0
-- **インテグレーションレコード**: Authorization Code Grant を有効にし、Scope に `openid` と `email` を選ぶ。Redirect URI に `https://<アプリのホスト>/signin-netsuite` を書く
-  (`signin-` の後ろは `OidcLogins` の `Name` を小文字にしたもの)。Client ID と Client Secret を控える
+- **インテグレーションレコード**: Authorization Code Grant を有効にし、Scope に `openid` と `email` を選ぶ。Redirect URI に `https://<アプリのホスト>/signin-netsuite` を書く。Client ID と Client Secret を控える
 - **ロールの権限**: ログインする人のロールに Log in using OAuth 2.0 Access Tokens
-- NetSuite の OpenID Connect の scope は `openid` と `email` だけです (`profile` は無いので、`Scopes` を省かずに書きます)。ID トークンに名前のクレームは無いので、アプリに出す名前はユーザーモジュールの表示名から取ります
+- ID トークンに名前のクレームは無いので、アプリに出す名前はユーザーモジュールの表示名から取ります
+- ログアウトはアプリのログアウトだけです (アプリのログイン画面に戻り、NetSuite のログインは残ります)。NetSuite の end_session はアプリの戻り先に戻さず NetSuite のログアウトのページで終わるため、NetSuite のログアウトはしません
 
 ### アプリの設定
 
-`appsettings.json` の `OidcLogins` に書きます。Client Secret は `appsettings.Development.json` か環境変数に置き、リポジトリに入れないでください。
+ホストの外部ログインの対応表 (`Source/Example` では `Extras/ExternalLoginTable.cs`) に 1 行足し、設定は `appsettings.json` の `NetSuiteLogin` に書きます。
+Client Secret は `appsettings.Development.json` か環境変数に置き、リポジトリに入れないでください。
+
+```csharp
+if (config.NetSuiteLogin.IsConfigured) list.Add(new NetSuiteLoginProvider(config.NetSuiteLogin));
+```
 
 ```json
 {
-  "OidcLogins": [
-    {
-      "Name": "NetSuite",
-      "DisplayName": "NetSuite",
-      "ClientId": "<インテグレーションレコードの Client ID>",
-      "ClientSecret": "<インテグレーションレコードの Client Secret>",
-      "Authority": "https://<アカウント ID>.suitetalk.api.netsuite.com",
-      "Scopes": [ "openid", "email" ],
-      "LoginNameClaim": "email"
-    }
-  ]
+  "NetSuiteLogin": {
+    "ClientId": "<インテグレーションレコードの Client ID>",
+    "ClientSecret": "<インテグレーションレコードの Client Secret>",
+    "ServiceUrl": "https://<アカウント ID>.suitetalk.api.netsuite.com"
+  }
 }
 ```
 
 | キー | 書く値 |
 |---|---|
-| `Name` | プロバイダ名 (英数字と `-` `_`)。Redirect URI の `signin-<小文字>` になる |
-| `Authority` | アカウント固有の SuiteTalk の URL (データソースの `ServiceUrl` と同じ)。`<Authority>/.well-known/openid-configuration` を読む |
-| `Scopes` | `openid` と `email` |
-| `LoginNameClaim` | `email`。ユーザーと突き合わせる値になる |
-| `AllowedDomains` | (任意) ログインを許すメールのドメイン |
+| `ClientId` / `ClientSecret` | インテグレーションレコードの値。`ClientId` が空ならログインのボタンは出ない |
+| `ServiceUrl` | アカウント固有の SuiteTalk の URL (データソースの `ServiceUrl` と同じ)。`<ServiceUrl>/.well-known/openid-configuration` を読む |
+| `DisplayName` | (任意) ボタンに出す名前。空なら `NetSuite` |
 
-`Authority` は https でないと動きません (ASP.NET Core の OpenID Connect が https でしか設定を読まないため)。手元のモックで試すときも https で起動します ([NetSuiteMock.md](NetSuiteMock.md))。
+`ServiceUrl` は https でないと動きません (ASP.NET Core の OpenID Connect が https でしか設定を読まないため)。手元のモックで試すときも https で起動します ([NetSuiteMock.md](NetSuiteMock.md))。
 
 ### 方式 1: ユーザーの表は DB
 
-ユーザーモジュール (`AppUser` など) にメールのフィールドを足し、ログインアカウントの契約 (`LoginAccount`) の `ExternalLoginName` にそのフィールドを選びます。
-NetSuite でログインした人のメールが、どれかの行のそのフィールドと一致すればその行のユーザーになります。一致する行が無ければ、ログイン画面に「このアカウントは登録されていません」で戻ります。
+ユーザーモジュール (`AppUser` など) に従業員の internal ID を入れるフィールド (TextField など) を足し、ログインアカウントの契約 (`LoginAccount`) の `ExternalLoginName` にそのフィールドを選びます。
+NetSuite でログインした人の従業員の internal ID が、どれかの行のそのフィールドと一致すればその行のユーザーになります。一致する行が無ければ、ログイン画面に「このアカウントは登録されていません」で戻ります。
 パスワードのログイン (`LoginName` / `PasswordHash`) はそのまま使えます。パスワードを持たない行 (NetSuite でだけログインする人) も作れます。
 
 ### 方式 2: NetSuite の従業員をユーザーにする
@@ -390,7 +389,7 @@ NetSuite でログインした人のメールが、どれかの行のそのフ�
 | Id (IdField) | `id` | 従業員の internal ID がユーザーの Id になる |
 | 表示名 (TextField) | `entityid` | 画面に出す名前 |
 | メール (TextField) | `email` | NetSuite のログインのメール |
-| LoginAccount (ログインアカウントの契約) | | `LoginName` = メール、`DisplayName` = 表示名。パスワード・有効フラグ・セッションの印は選ばない |
+| LoginAccount (ログインアカウントの契約) | | `LoginName` = メール、`ExternalLoginName` = Id、`DisplayName` = 表示名。パスワード・有効フラグ・セッションの印は選ばない |
 
 - モジュールは読むだけにします (CanCreate / CanUpdate / CanDelete をオフ)。従業員の登録・無効化は NetSuite でします
 - NetSuite のデータソースのロールに従業員を読む権限が要ります (ログインする人のロールではありません)。権限が無いと、メタ情報に `employee` が入りません

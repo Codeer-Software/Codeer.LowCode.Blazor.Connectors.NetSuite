@@ -59,30 +59,24 @@ dotnet run --project Source/NetSuite.Mock -- --urls http://localhost:5090 --data
 
 ## NetSuite のアカウントでログインする (OpenID Connect)
 
-モックは NetSuite の OpenID Connect のプロバイダの代わりもします。アプリの外部ログイン (`OidcLogins`) の `Authority` をモックの https の URL にすると、
+モックは NetSuite の OpenID Connect のプロバイダの代わりもします。アプリの NetSuite のログイン (`NetSuiteLogin`) の `ServiceUrl` をモックの https の URL にすると、
 ログイン画面の「NetSuite」のボタンからモックのログイン画面に移り、従業員を選んでログインできます。設定の書き方は [NetSuite.md](NetSuite.md) の「NetSuite のアカウントでログインする」と同じです。
 
 ```json
 {
-  "OidcLogins": [
-    {
-      "Name": "NetSuite",
-      "DisplayName": "NetSuite",
-      "ClientId": "mock-client",
-      "ClientSecret": "mock-secret",
-      "Authority": "https://localhost:5081",
-      "Scopes": [ "openid", "email" ],
-      "LoginNameClaim": "email"
-    }
-  ]
+  "NetSuiteLogin": {
+    "ClientId": "mock-client",
+    "ClientSecret": "mock-secret",
+    "ServiceUrl": "https://localhost:5081"
+  }
 }
 ```
 
 - **https が要ります。** ASP.NET Core の OpenID Connect は、プロバイダの設定 (discovery) を https でしか読みません。開発用証明書を信頼済みにしてからモックを起動してください (コンソールに Authority が出ます)
 - `ClientId`・`ClientSecret` は空でなければ何でもかまいません (モックは確かめません)
 - ログイン画面に出るのは、データのファイルの `employee` の行のうち、メール (`email`) があり、無効 (`isInactive`) でない従業員です。キャンセルすると `access_denied` で戻ります
-- 認可コード + PKCE (S256) だけを受け付けます。scope は `openid` と `email` だけ (`email` を付けたときだけ ID トークンに `email` が入ります)
-- ID トークンは PS256 で署名します (鍵は起動のたびに作り直す使い捨て)。中身は `iss` (モックの URL)・`sub` (`<ロールの ID>;<従業員の id>`。ロールは `1111` 固定)・`aud`・`exp`・`iat`・`auth_time`・`nonce`・`at_hash`・`email` です。名前のクレームはありません
+- 認可コード + PKCE (S256) だけを受け付けます。scope は `openid` と `email` だけ (`email` を付けたときだけ ID トークンに `email` と `email_verified` (実物と同じく `false`) が入ります)
+- ID トークンは PS256 で署名します (鍵は起動のたびに作り直す使い捨て)。中身は `iss` (モックの URL)・`sub` (`<ロールの ID>;<従業員の id>`。ロールは `1111` 固定)・`aud`・`exp`・`iat`・`auth_time`・`nonce`・`at_hash`・`email`・`email_verified` です。名前のクレームはありません
 - 認可コードは 1 回だけ・5 分で切れます。`redirect_uri`・クライアント ID は認可の要求と同じでないと通りません
 
 ## データのファイル (mock-data.json)

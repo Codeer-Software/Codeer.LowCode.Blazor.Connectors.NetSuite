@@ -19,8 +19,8 @@
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.TextFieldDesign"
     },
     {
-      "DbColumn": "email",
-      "Name": "メール",
+      "DbColumn": "netsuite_employee_id",
+      "Name": "NetSuite従業員ID",
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.TextFieldDesign"
     },
     {
@@ -29,7 +29,7 @@
     },
     {
       "LoginName": "ユーザー識別名",
-      "ExternalLoginName": "メール",
+      "ExternalLoginName": "NetSuite従業員ID",
       "DisplayName": "表示名",
       "PasswordField": "パスワード",
       "DbColumnPasswordHash": "hash",
@@ -65,8 +65,8 @@
     },
     {
       "Text": "",
-      "RelativeField": "メール",
-      "Name": "メールLabel",
+      "RelativeField": "NetSuite従業員ID",
+      "Name": "NetSuite従業員IDLabel",
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.LabelFieldDesign"
     },
     {
@@ -158,7 +158,7 @@
             "Columns": [
               {
                 "Layout": {
-                  "FieldName": "メールLabel",
+                  "FieldName": "NetSuite従業員IDLabel",
                   "Name": "",
                   "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.FieldLayoutDesign"
                 },
@@ -167,7 +167,7 @@
               },
               {
                 "Layout": {
-                  "FieldName": "メール",
+                  "FieldName": "NetSuite従業員ID",
                   "Name": "",
                   "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.FieldLayoutDesign"
                 }
@@ -233,7 +233,7 @@
             "FieldName": "表示名"
           },
           {
-            "FieldName": "メール"
+            "FieldName": "NetSuite従業員ID"
           }
         ]
       ]

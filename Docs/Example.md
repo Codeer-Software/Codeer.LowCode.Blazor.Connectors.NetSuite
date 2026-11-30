@@ -92,20 +92,15 @@ DB とデザインの置き場所は `LowCodeApp.Server/appsettings.Development.
 ## NetSuite のアカウントでログインする
 
 モックを https つきで起動していれば (開発用証明書を信頼済みにしてから起動。[NetSuiteMock.md](NetSuiteMock.md))、ログイン画面の「NetSuite」のボタンからモックの従業員でログインできます。
-外部ログインの設定はリポジトリに入れず、環境変数か `appsettings.Development.json` で渡します (PowerShell の例。`ClientId`・`ClientSecret` はモックなら空でなければ何でもよい)。
+ログインの設定 (`NetSuiteLogin`) はリポジトリに入れず、環境変数か `appsettings.Development.json` で渡します (PowerShell の例。`ClientId`・`ClientSecret` はモックなら空でなければ何でもよい)。
 
 ```
-$env:OidcLogins__0__Name = "NetSuite"
-$env:OidcLogins__0__DisplayName = "NetSuite"
-$env:OidcLogins__0__ClientId = "mock-client"
-$env:OidcLogins__0__ClientSecret = "mock-secret"
-$env:OidcLogins__0__Authority = "https://localhost:5081"
-$env:OidcLogins__0__Scopes__0 = "openid"
-$env:OidcLogins__0__Scopes__1 = "email"
-$env:OidcLogins__0__LoginNameClaim = "email"
+$env:NetSuiteLogin__ClientId = "mock-client"
+$env:NetSuiteLogin__ClientSecret = "mock-secret"
+$env:NetSuiteLogin__ServiceUrl = "https://localhost:5081"
 ```
 
-ユーザーモジュールは `AppUser` のままで、NetSuite のメールを `AppUser` のメールの列 (契約の `ExternalLoginName`) と突き合わせます ([NetSuite.md](NetSuite.md) の方式 1)。
+ユーザーモジュールは `AppUser` のままで、NetSuite の従業員の internal ID を `AppUser` の NetSuite従業員ID の列 (契約の `ExternalLoginName`) と突き合わせます ([NetSuite.md](NetSuite.md) の方式 1)。
 モックの画面で「Ichiro Sato」を選ぶと「佐藤 一郎」でログインします。ほかの従業員は `AppUser` に行が無いので「このアカウントは登録されていません」で戻ります。admin / admin のログインもそのまま使えます。
 
 ユーザーモジュールを `Employee` にする方式 2 も、このサンプルで動きます (デザインの `app.clprj` の `CurrentUserModuleDesignName` を `Employee` にしてデザインを配り直す)。

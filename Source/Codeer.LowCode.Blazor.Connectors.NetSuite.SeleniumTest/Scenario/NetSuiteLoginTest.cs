@@ -7,8 +7,9 @@ using System.Text.Json.Nodes;
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest.Scenario;
 
 /// <summary>
-/// NetSuite のアカウントでアプリにログインする (Extras の外部ログイン = appsettings の OidcLogins に NetSuite を 1 件)。相手はモックの OpenID Connect。
-/// 方式 1: ユーザーモジュールは AppUser (SQLite)。NetSuite のメールが AppUser のメールの列と一致すればログインできる。
+/// NetSuite のアカウントでアプリにログインする (コネクターの NetSuiteLoginProvider = appsettings の NetSuiteLogin)。相手はモックの OpenID Connect。
+/// 本人は ID トークンの sub の従業員の internal ID で決まる (メールは突き合わせに使わない。ID トークンの email_verified は実物と同じく false)。
+/// 方式 1: ユーザーモジュールは AppUser (SQLite)。従業員の internal ID が AppUser の NetSuite従業員ID の列と一致すればログインできる。
 /// 方式 2: ユーザーモジュールを Employee (NetSuite の employee) にしたデザイン。
 /// ほかのテストと分けるため、モック (https つき)・アプリ・Chrome をこのクラスで別に立てる。
 /// モックの https は ASP.NET Core の開発用証明書を使う (dotnet dev-certs https --trust 済みのマシンで動かす)。
@@ -23,7 +24,7 @@ public class NetSuiteLoginTest
 #pragma warning restore NUnit1032
     AppServer? _failedServer;
 
-    //モックの従業員 (mock-data.json の employee)。1 は Example/Data/main.sql の AppUser にメールがある、2 は無い
+    //モックの従業員 (mock-data.json の employee)。1 は Example/Data/main.sql の AppUser に行がある、2 は無い
     const string RegisteredEmployee = "1";
     const string UnregisteredEmployee = "2";
 
@@ -63,17 +64,12 @@ public class NetSuiteLoginTest
         TestContext.Out.WriteLine((_failedServer ?? _app).Log);
     }
 
-    //外部ログインの設定 (シークレットはテストの中で作る使い捨て。モックは中身を確かめない)
+    //NetSuite のログインの設定 (シークレットはテストの中で作る使い捨て。モックは中身を確かめない)
     static Dictionary<string, string> OidcSettings(MockServer mock) => new()
     {
-        ["OidcLogins__0__Name"] = "NetSuite",
-        ["OidcLogins__0__DisplayName"] = "NetSuite",
-        ["OidcLogins__0__ClientId"] = "selenium-test-client",
-        ["OidcLogins__0__ClientSecret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
-        ["OidcLogins__0__Authority"] = mock.OidcAuthority,
-        ["OidcLogins__0__Scopes__0"] = "openid",
-        ["OidcLogins__0__Scopes__1"] = "email",
-        ["OidcLogins__0__LoginNameClaim"] = "email",
+        ["NetSuiteLogin__ClientId"] = "selenium-test-client",
+        ["NetSuiteLogin__ClientSecret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)),
+        ["NetSuiteLogin__ServiceUrl"] = mock.OidcAuthority,
     };
 
     //ログアウトした状態でログイン画面を開く (同じホストのアプリは Cookie を共有するので全部消す)
@@ -107,7 +103,7 @@ public class NetSuiteLoginTest
     }
 
     [Test]
-    public void 方式1_AppUserにメールがある従業員はNetSuiteでログインできる()
+    public void 方式1_AppUserに従業員IDがある従業員はNetSuiteでログインできる()
     {
         LoginWithNetSuite(_app, RegisteredEmployee);
         //表示名はユーザー行 (AppUser) のもの。NetSuite の ID トークンに表示名は無い

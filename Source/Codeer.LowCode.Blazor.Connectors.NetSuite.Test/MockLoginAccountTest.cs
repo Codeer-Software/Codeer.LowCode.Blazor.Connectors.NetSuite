@@ -21,14 +21,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TearDown]
         public async Task TearDown() => await _h.DisposeAsync();
 
-        //Example の Employee と同じ形 (ログイン ID = メール、表示名 = 名前。パスワード・有効フラグ・セッションの印なし)
+        //Example の Employee と同じ形 (ログイン ID = メール、外部ログイン名 = internal ID (NetSuiteLoginProvider のユーザー名)、表示名 = 名前。パスワード・有効フラグ・セッションの印なし)
         static (ModuleDesign Module, LoginAccountContractFieldDesign Contract) Employee()
         {
             var module = new ModuleDesign { Name = "Employee", DataSourceName = TestConnections.DataSourceName, DbTable = "employee" };
             module.Fields.Add(new IdFieldDesign { Name = "Id", DbColumn = "id" });
             module.Fields.Add(new TextFieldDesign { Name = "表示名", DbColumn = "entityid" });
             module.Fields.Add(new TextFieldDesign { Name = "メール", DbColumn = "email" });
-            var contract = new LoginAccountContractFieldDesign { Name = "LoginAccount", LoginName = "メール", DisplayName = "表示名" };
+            var contract = new LoginAccountContractFieldDesign { Name = "LoginAccount", LoginName = "メール", ExternalLoginName = "Id", DisplayName = "表示名" };
             module.Fields.Add(contract);
             return (module, contract);
         }
@@ -40,26 +40,25 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
-        public async Task 外部ログインのメールで従業員の行に解決できる()
+        public async Task 外部ログインの従業員のIDで従業員の行に解決できる()
         {
             var store = CreateStore();
             Assert.That((store.HasPassword, store.HasSessionStamp), Is.EqualTo((false, false)));
 
-            var account = await store.FindByExternalLoginNameAsync("ichiro.sato@example.com");
+            var account = await store.FindByExternalLoginNameAsync("1");
             Assert.That(account, Is.Not.Null);
             Assert.That((account!.UserId, account.LoginName, account.DisplayName, account.SessionStamp), Is.EqualTo(("1", "ichiro.sato@example.com", "Ichiro Sato", (string?)null)));
 
             //送った SuiteQL: 引用符を外し、値はパラメータ
             var query = _h.Recorder.Requests.Last(e => e.Path.EndsWith("/query/v1/suiteql"));
-            Assert.That(query.Body, Does.Contain("from employee where employee.email = ?"));
-            Assert.That(query.Body, Does.Contain("\"params\":[\"ichiro.sato@example.com\"]"));
+            Assert.That(query.Body, Does.Contain("from employee where employee.id = ?"));
         }
 
         [Test]
-        public async Task 無いメールはnull()
+        public async Task 無い従業員はnull()
         {
             var store = CreateStore();
-            Assert.That(await store.FindByExternalLoginNameAsync("nobody@example.com"), Is.Null);
+            Assert.That(await store.FindByExternalLoginNameAsync("999"), Is.Null);
             Assert.That(await store.FindByLoginNameAsync("nobody@example.com"), Is.Null);
             Assert.That(await store.FindByExternalLoginNameAsync(""), Is.Null);
         }
