@@ -101,7 +101,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.Sql, Is.EqualTo(
                 "select customer.id as a from customer where customer.isinactive = 'F' and customer.isinactive <> 'T' and customer.creditlimit >= 10.5" +
                 " and customer.creditlimit < 3 and customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD')" +
-                " and SYS_EXTRACT_UTC(customer.lastmodifieddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') and customer.companyname = NULL order by customer.id"));
+                " and customer.lastmodifieddate >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC') and customer.companyname = NULL order by customer.id"));
             Assert.That(select.Parameters, Is.Empty);
         }
 
@@ -365,7 +365,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 new() { [":p0"] = new DateTime(2026, 1, 2, 3, 4, 5), [":p1"] = new DateOnly(2026, 1, 2) });
             Assert.That(select.Sql, Is.EqualTo(
                 "select TO_CHAR(SYS_EXTRACT_UTC(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as a, TO_CHAR(customer.startdate, 'YYYY-MM-DD') as b, count(*) as n from customer" +
-                " where SYS_EXTRACT_UTC(customer.lastmodifieddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') and customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD')" +
+                " where customer.lastmodifieddate >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC') and customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD')" +
                 " group by SYS_EXTRACT_UTC(customer.lastmodifieddate), customer.startdate" +
                 " order by SYS_EXTRACT_UTC(customer.lastmodifieddate) desc, customer.startdate"));
             //種類は元の列の種類 (日時は UTC として受け取る)
@@ -381,7 +381,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 new() { [":p0"] = new DateTime(2026, 1, 2, 3, 4, 5) });
             Assert.That(select.Sql, Is.EqualTo(
                 "select c.id as a from customer c where c.id in" +
-                " (select customer_1.id from customer customer_1 where SYS_EXTRACT_UTC(customer_1.lastmodifieddate) < TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'))" +
+                " (select customer_1.id from customer customer_1 where customer_1.lastmodifieddate < FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC'))" +
                 " order by c.id"));
         }
 
@@ -427,7 +427,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.Sql, Is.EqualTo(
                 "select salesorder.id as i, salesorder.memo as m, salesorder.subsidiary as s" +
                 " from (select nsh.id, nsh.memo, nsh.subsidiary, nsh.createddate from transaction nsh where nsh.type = 'SalesOrd') salesorder" +
-                " where SYS_EXTRACT_UTC(salesorder.createddate) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS') order by salesorder.memo, salesorder.id"));
+                " where salesorder.createddate >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC') order by salesorder.memo, salesorder.id"));
         }
 
         [Test]
@@ -481,7 +481,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 new() { [":p0"] = "5", [":p1"] = new DateTime(2026, 3, 4, 5, 6, 7), [":p2"] = "7" });
             Assert.That(select.Sql, Does.EndWith(
                 "from (select nsh.id, nsh.createddate, nsm.department from transaction nsh inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T'" +
-                " where nsh.type = 'SalesOrd') salesorder where salesorder.id = ? and SYS_EXTRACT_UTC(salesorder.createddate) = TO_DATE('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS')" +
+                " where nsh.type = 'SalesOrd') salesorder where salesorder.id = ? and salesorder.createddate = FROM_TZ(TO_TIMESTAMP('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')" +
                 " and salesorder.department = ?"));
         }
 

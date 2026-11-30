@@ -153,7 +153,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             //コネクターは日時の列を UTC に直してから比べる
             var q = _h.Recorder.Requests.Where(e => e.Path.EndsWith("/suiteql")).Select(e => System.Text.Json.Nodes.JsonNode.Parse(e.Body)!["q"]!.GetValue<string>()).Last();
-            Assert.That(q, Does.Contain("SYS_EXTRACT_UTC(customrecord_sample.custrecord_recorded) < TO_DATE('2026-06-01 11:58:00', 'YYYY-MM-DD HH24:MI:SS')"));
+            Assert.That(q, Does.Contain("customrecord_sample.custrecord_recorded < FROM_TZ(TO_TIMESTAMP('2026-06-01 11:58:00', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')"));
         }
 
         [Test]

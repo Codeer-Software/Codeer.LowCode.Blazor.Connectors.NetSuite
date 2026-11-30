@@ -438,6 +438,11 @@ namespace NetSuite.Mock
             //時刻帯は途中で変えられるので、決まった値を返す関数 (deterministic) にしない
             db.CreateFunction<object?, object?>(SessionTimeFunction, v => ShiftDateTime(v, sessionOffset(), SessionTimeFunction), false);
             db.CreateFunction<object?, object?>("SYS_EXTRACT_UTC", v => ShiftDateTime(v, -sessionOffset(), "SYS_EXTRACT_UTC"), false);
+            //FROM_TZ(日時, 'UTC'): UTC の日時を、日時の列と比べられる値 (連携用のユーザーの時刻帯の値) にする。時刻帯は 'UTC' だけ
+            db.CreateFunction<object?, object?, object?>("FROM_TZ", (v, zone) => Convert.ToString(zone, CultureInfo.InvariantCulture) == "UTC"
+                ? ShiftDateTime(v, sessionOffset(), "FROM_TZ") : throw new MockSqlFunctionException($"FROM_TZ: time zone '{zone}' is not supported."), false);
+            db.CreateFunction<object?, object?>("TO_TIMESTAMP", v => ToDate(v, null), true);
+            db.CreateFunction<object?, object?, object?>("TO_TIMESTAMP", (v, f) => ToDate(v, f), true);
             db.CreateFunction<object?, object?>("TO_CHAR", v => ToChar(v, null), true);
             db.CreateFunction<object?, object?, object?>("TO_CHAR", (v, f) => ToChar(v, f), true);
             db.CreateFunction<object?, object?>("TO_DATE", v => ToDate(v, null), true);

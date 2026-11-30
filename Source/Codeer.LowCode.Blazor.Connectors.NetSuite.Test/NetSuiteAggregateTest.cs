@@ -622,7 +622,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 " where (customrecord_deal.name like ? escape '\\') and (customrecord_deal.custrecord_status = ?) and (customrecord_deal.custrecord_closed = 'T')" +
                 " and (customrecord_deal.custrecord_amount >= 10.5) and (customrecord_deal.custrecord_closedate < TO_DATE('2026-04-01', 'YYYY-MM-DD'))" +
                 //日時の条件は UTC に直した列と比べる (本体は UTC で渡す)
-                " and (SYS_EXTRACT_UTC(customrecord_deal.created) >= TO_DATE('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS')) and (customer_0.companyname = ?)";
+                " and (customrecord_deal.created >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')) and (customer_0.companyname = ?)";
             const string status = "customrecord_deal.custrecord_status";
             var groupBy = $" group by {status}, {NullFlag(status)}, {StatusRank}";
             var calls = _h.Fake.SuiteQlCalls;

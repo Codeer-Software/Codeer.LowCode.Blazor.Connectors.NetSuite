@@ -373,7 +373,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
             var check = _h.Fake.SuiteQlCalls[0];
-            Assert.That(check.Q, Is.EqualTo("select count(*) as nsx0 from customer where customer.id = ? and SYS_EXTRACT_UTC(customer.lastmodifieddate) = TO_DATE('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS')"));
+            Assert.That(check.Q, Is.EqualTo("select count(*) as nsx0 from customer where customer.id = ? and customer.lastmodifieddate = FROM_TZ(TO_TIMESTAMP('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')"));
             Assert.That(check.Params, Is.EqualTo(new[] { "5" }));
         }
 

@@ -674,6 +674,28 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     var field = definition.FindByColumn(tokens[i + 2].Text);
                     if (field?.Kind == NetSuiteFieldKind.DateTime)
                     {
+                        //列 比較 パラメータ: 列はそのまま (時刻帯つき) にして、値を UTC の時点 (FROM_TZ(TO_TIMESTAMP(値), 'UTC')) にする。
+                        //同じ列の SYS_EXTRACT_UTC が select と where の両方にあると SuiteQL が断る (実物で 400。取引の派生表で確認)
+                        var op = NextNonSpace(tokens, i + 3);
+                        var value = op < 0 ? -1 : NextNonSpace(tokens, op + 1);
+                        if (op >= 0 && IsComparison(tokens[op]) && value >= 0 && tokens[value].Kind == SqlTokenKind.Parameter)
+                        {
+                            result.AddRange(tokens.GetRange(i, 3));
+                            result.Add(tokens[op]);
+                            result.Add(new(SqlTokenKind.Word, "FROM_TZ"));
+                            result.Add(new(SqlTokenKind.Symbol, "("));
+                            result.Add(new(SqlTokenKind.Word, "TO_TIMESTAMP"));
+                            result.Add(new(SqlTokenKind.Symbol, "("));
+                            result.Add(tokens[value]);
+                            result.Add(new(SqlTokenKind.Symbol, ","));
+                            result.Add(new(SqlTokenKind.StringLiteral, DateTimeFormat));
+                            result.Add(new(SqlTokenKind.Symbol, ")"));
+                            result.Add(new(SqlTokenKind.Symbol, ","));
+                            result.Add(new(SqlTokenKind.StringLiteral, "UTC"));
+                            result.Add(new(SqlTokenKind.Symbol, ")"));
+                            i = value;
+                            continue;
+                        }
                         result.Add(new(SqlTokenKind.Word, "SYS_EXTRACT_UTC"));
                         result.Add(new(SqlTokenKind.Symbol, "("));
                         result.AddRange(tokens.GetRange(i, 3));
@@ -695,6 +717,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             }
             return result;
         }
+
+        static int NextNonSpace(List<SqlToken> tokens, int start)
+        {
+            for (var k = start; k < tokens.Count; k++) if (tokens[k].Kind != SqlTokenKind.Space) return k;
+            return -1;
+        }
+
+        static bool IsComparison(SqlToken token)
+            => token.IsSymbol("=") || token.IsSymbol("<>") || token.IsSymbol("!=") || token.IsSymbol("<") || token.IsSymbol("<=") || token.IsSymbol(">") || token.IsSymbol(">=");
 
         //NUMTODSINTERVAL(n, '単位') → ((n) / 1440)。SuiteQL は NUMTODSINTERVAL を受け付けない (実物で 400) が、日時に日数の数を足す形は受け付ける
         static List<SqlToken> RewriteIntervals(List<SqlToken> tokens, string sql)
@@ -953,6 +984,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         {
             var name = tokens[index].Text;
             if (!args.TryGetValue(name, out var value)) throw new NetSuiteException($"The value of parameter '{name}' is missing.");
+
+            //TO_TIMESTAMP(<日時>, ...) (日時の列との比較の値。RewriteColumnReferencesAsync が作る): 日時は書式の文字にする
+            if (2 <= index && tokens[index - 1].IsSymbol("(") && tokens[index - 2].IsWord("TO_TIMESTAMP"))
+            {
+                switch (value)
+                {
+                    case DateTime dateTime: return $"'{dateTime.ToString(DateTimeFormatNet, CultureInfo.InvariantCulture)}'";
+                    case DateTimeOffset dateTimeOffset: return $"'{dateTimeOffset.UtcDateTime.ToString(DateTimeFormatNet, CultureInfo.InvariantCulture)}'";
+                }
+            }
 
             //like ... escape <文字>: 本体のエスケープ文字 (制御文字) を \ に置き換える
             var afterEscape = 0 < index && tokens[index - 1].IsWord("escape");
