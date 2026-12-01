@@ -1,5 +1,6 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Design;
@@ -8,7 +9,7 @@ using Codeer.LowCode.Blazor.Repository.Match;
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
 {
     /// <summary>
-    /// 本体の ModuleDataIO を NetSuiteDbAccessor (中身は FakeNetSuite) で動かす。
+    /// 本体の ModuleDataIO を ConnectorDbAccessor + NetSuiteConnector (中身は FakeNetSuite) で動かす。
     /// モジュール: Subsidiary / Customer / CustomerLocked (lastmodifieddate で楽観ロック)。データソース名は "NS"。
     /// 表の定義は、作るときの偽物の定義 (Fake.Schemas) から一時フォルダに書いたメタ情報のファイル。
     /// </summary>
@@ -18,7 +19,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
         public RecordingDbAccessor Inner { get; } = new();
         public List<TimeSpan> Delays { get; } = new();
         internal NetSuiteConnection Connection { get; }
-        public NetSuiteDbAccessor Accessor { get; }
+        public ConnectorDbAccessor Accessor { get; }
         public DesignData Design { get; }
         public ModuleDataIO IO { get; }
         public TestProject Project { get; } = new();
@@ -35,7 +36,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
             editFake?.Invoke(Fake);
             Project.WriteAsync(Fake.Schemas).GetAwaiter().GetResult();
             Connection = TestConnections.Create(Fake, Delays, edit);
-            Accessor = new NetSuiteDbAccessor(Inner, new[] { Connection }, Project.MetadataFile);
+            Accessor = new ConnectorDbAccessor(Inner, new NetSuiteConnector(Connection, Project.MetadataFile));
             Design = CreateDesign();
             editDesign?.Invoke(Design);
             IO = new ModuleDataIO(Design, new Auth(), Accessor, null!);
@@ -91,7 +92,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
             {
                 if (call.Q.StartsWith("select count(*)"))
                 {
-                    return new SuiteQlResult { Items = new() { new() { ["nsx0"] = (count ?? rows.Count).ToString() } } };
+                    return new SuiteQlResult { Items = new() { new() { ["cnt"] = (count ?? rows.Count).ToString() } } };
                 }
                 return new SuiteQlResult
                 {
@@ -101,8 +102,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
             };
         }
 
-        /// <summary>customer の一覧の 1 行 (SuiteQL の結果の形。値は文字列)。</summary>
+        /// <summary>customer の一覧の 1 行 (SuiteQL の結果の形。値は文字列。列は読む列の番号の別名 c0 = id, c1 = companyname)。</summary>
         public static Dictionary<string, string> CustomerRow(int id, string name)
-            => new() { ["customer_id"] = id.ToString(), ["customer_companyname"] = name };
+            => new() { ["c0"] = id.ToString(), ["c1"] = name };
     }
 }

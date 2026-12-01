@@ -91,10 +91,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             _h.Fake.SuiteQl = call =>
             {
-                if (call.Q.StartsWith("select count(*) as nsx0 from ("))
-                    return new SuiteQlResult { Items = new() { new() { ["nsx0"] = (groupCount ?? rows.Count).ToString() } } };
-                if (call.Q.StartsWith("select count(*) as nsx0 from "))
-                    return new SuiteQlResult { Items = new() { new() { ["nsx0"] = (count ?? 0).ToString() } } };
+                if (call.Q.StartsWith("select count(*) as cnt from ("))
+                    return new SuiteQlResult { Items = new() { new() { ["cnt"] = (groupCount ?? rows.Count).ToString() } } };
+                if (call.Q.StartsWith("select count(*) as cnt from "))
+                    return new SuiteQlResult { Items = new() { new() { ["cnt"] = (count ?? 0).ToString() } } };
                 return new SuiteQlResult { Items = rows.Skip(call.Offset).Take(call.Limit).ToList(), HasMore = call.Offset + call.Limit < rows.Count };
             };
         }
@@ -109,9 +109,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         /// <summary>本体が軸の空値を最後に並べるために付ける印の式。</summary>
         static string NullFlag(string expression) => $"case when {expression} is null then 1 else 0 end";
 
-        const string StatusRank = "case customrecord_deal.custrecord_status when 'open' then 0 when 'won' then 1 when 'lost' then 2 else 3 end";
+        //case 式 when '候補' の形は実物で断られる (数の列と文字の候補) ので、= で比べる形
+        const string StatusRank = "case when a0.custrecord_status = 'open' then 0 when a0.custrecord_status = 'won' then 1 when a0.custrecord_status = 'lost' then 2 else 3 end";
 
-        const string CustomerJoin = "left join customer customer_0 on customrecord_deal.custrecord_customer = customer_0.id";
+        const string CustomerJoin = "left join customer a1 on a0.custrecord_customer=a1.id";
 
         // ---------------------------------------------------------------- 軸なし
 
@@ -123,7 +124,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var result = await AggregateAsync(new AggregateCondition("Deal") { Measures = { Measure(AggregateFunction.Count) } });
 
             var call = _h.Fake.SuiteQlCalls.Single();
-            Assert.That(call.Q, Is.EqualTo("select count(*) as m0, count(*) as n from customrecord_deal"));
+            Assert.That(call.Q, Is.EqualTo("select count(*) as m0, count(*) as n from customrecord_deal a0"));
             Assert.That(call.HasParamsProperty, Is.False);
             Assert.That((call.Limit, call.Offset), Is.EqualTo((1000, 0)));
 
@@ -152,9 +153,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             });
 
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
-                "select count(*) as m0, sum(customrecord_deal.custrecord_amount) as m1, avg(customrecord_deal.custrecord_amount) as m2," +
-                " min(customrecord_deal.custrecord_amount) as m3, max(customrecord_deal.custrecord_amount) as m4," +
-                " count(distinct customrecord_deal.custrecord_customer) as m5, count(*) as n from customrecord_deal"));
+                "select count(*) as m0, sum(a0.custrecord_amount) as m1, avg(a0.custrecord_amount) as m2," +
+                " min(a0.custrecord_amount) as m3, max(a0.custrecord_amount) as m4," +
+                " count(distinct a0.custrecord_customer) as m5, count(*) as n from customrecord_deal a0"));
             var row = result.Rows.Single();
             Assert.That(row.Values.Select(e => e.GetValue()), Is.EqualTo(new object[] { 4m, 1001.5m, 250.375m, 0.5m, 1000m, 3m }));
             Assert.That(row.Values.Select(e => e.GetValue()), Is.All.TypeOf<decimal>());
@@ -209,13 +210,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 Measures = { Measure(AggregateFunction.Count), Measure(AggregateFunction.Sum, "Amount.Value") },
             });
 
-            var g = "customrecord_deal.name";
+            var g = "a0.name";
             var call = _h.Fake.SuiteQlCalls.Single();
             Assert.That(call.Q, Is.EqualTo(
-                $"select {g} as g0, {NullFlag(g)} as z0, count(*) as m0, sum(customrecord_deal.custrecord_amount) as m1, count(*) as n" +
-                $" from customrecord_deal group by {g}, {NullFlag(g)} order by z0, g0"));
+                $"select {g} as g0, {NullFlag(g)} as z0, count(*) as m0, sum(a0.custrecord_amount) as m1, count(*) as n" +
+                $" from customrecord_deal a0 group by {g}, {NullFlag(g)} order by 2, 1"));
             //集計は並びの最後に id を足さない (group by が付いている)
-            Assert.That(call.Q, Does.Not.Contain("customrecord_deal.id"));
+            Assert.That(call.Q, Does.Not.Contain("a0.id"));
 
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new object?[] { "Alpha", "Beta", null }));
             Assert.That(result.Rows[2].Keys[0].Value, Is.TypeOf<NullValue>());
@@ -233,17 +234,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             Respond(new()
             {
-                Row(("g0", "3"), ("z0", "0"), ("d0", "Acme"), ("m0", "2"), ("n", "2")),
-                Row(("g0", "7"), ("z0", "0"), ("d0", "Beta"), ("m0", "1"), ("n", "1")),
+                Row(("g0", "3"), ("z0", "0"), ("m0", "2"), ("m1", "Acme"), ("n", "2")),
+                Row(("g0", "7"), ("z0", "0"), ("m0", "1"), ("m1", "Beta"), ("n", "1")),
                 Row(("z0", "1"), ("m0", "4"), ("n", "4")),
             });
 
             var result = await AggregateAsync(new AggregateCondition("Deal") { Groups = { new ValueGroup { Variable = "Customer.Value" } }, Measures = { Measure(AggregateFunction.Count) } });
 
-            var g = "customrecord_deal.custrecord_customer";
+            var g = "a0.custrecord_customer";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
-                $"select {g} as g0, {NullFlag(g)} as z0, min(customer_0.companyname) as d0, count(*) as m0, count(*) as n" +
-                $" from customrecord_deal {CustomerJoin} group by {g}, {NullFlag(g)} order by z0, 3, g0"));
+                //表示名は本体が足した集計の値 (表示名の列の Min) で、利用者の値の後ろ
+                $"select {g} as g0, {NullFlag(g)} as z0, count(*) as m0, min(a1.companyname) as m1, count(*) as n" +
+                $" from customrecord_deal a0 {CustomerJoin} group by {g}, {NullFlag(g)} order by 2, 4, 1"));
 
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new object?[] { "3", "7", null }));
             Assert.That(result.Rows.Select(e => e.Keys[0].DisplayText), Is.EqualTo(new[] { "Acme", "Beta", "" }));
@@ -264,10 +266,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var result = await AggregateAsync(new AggregateCondition("Deal") { Groups = { new ValueGroup { Variable = "Status.Value" } }, Measures = { Measure(AggregateFunction.Count) } });
 
-            var g = "customrecord_deal.custrecord_status";
+            var g = "a0.custrecord_status";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select {g} as g0, {NullFlag(g)} as z0, {StatusRank} as r0, count(*) as m0, count(*) as n" +
-                $" from customrecord_deal group by {g}, {NullFlag(g)}, {StatusRank} order by z0, r0, g0"));
+                $" from customrecord_deal a0 group by {g}, {NullFlag(g)}, {StatusRank} order by 2, 3, 1"));
             //候補のコードは設計で決まった値なので、パラメータでなくリテラルのまま
             Assert.That(_h.Fake.SuiteQlCalls.Single().HasParamsProperty, Is.False);
 
@@ -286,20 +288,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var result = await AggregateAsync(new AggregateCondition("Deal") { Groups = { new ValueGroup { Variable = "CloseDate.Value" } }, Measures = { Measure(AggregateFunction.Count) } });
 
-            var g = "customrecord_deal.custrecord_closedate";
+            var g = "a0.custrecord_closedate";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select TO_CHAR({g}, 'YYYY-MM-DD') as g0, {NullFlag(g)} as z0, count(*) as m0, count(*) as n" +
-                $" from customrecord_deal group by {g}, {NullFlag(g)} order by z0, g0"));
+                $" from customrecord_deal a0 group by {g}, {NullFlag(g)} order by 2, 1"));
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new object?[] { new DateOnly(2026, 3, 5), null }));
         }
 
         // ---------------------------------------------------------------- 日付の丸め
 
-        const string CloseDate = "customrecord_deal.custrecord_closedate";
+        const string CloseDate = "a0.custrecord_closedate";
         //日時の列は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから丸める。時差は NUMTODSINTERVAL (SuiteQL が受け付けない) でなく日数の数で足す
-        const string Created = "SYS_EXTRACT_UTC(customrecord_deal.created)";
-        const string Created540 = "(SYS_EXTRACT_UTC(customrecord_deal.created) + ((540) / 1440))";
-        const string CreatedMinus300 = "(SYS_EXTRACT_UTC(customrecord_deal.created) + ((- 300) / 1440))";
+        const string Created = "SYS_EXTRACT_UTC(a0.created)";
+        const string Created540 = "(SYS_EXTRACT_UTC(a0.created) + ((540) / 1440))";
+        const string CreatedMinus300 = "(SYS_EXTRACT_UTC(a0.created) + ((-300) / 1440))";
 
         //日付の項目は時差で動かさない (UtcOffsetMinutes を付けても)
         [TestCase("CloseDate", 540, DateBucket.Hour, 1, "TRUNC(" + CloseDate + ", 'HH')", "2026-03-05 00:00:00", "2026-03-05 00:00:00")]
@@ -307,15 +309,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("CloseDate", 540, DateBucket.Week, 1, "TRUNC(" + CloseDate + ", 'IW')", "2026-03-02 00:00:00", "2026-03-02")]
         [TestCase("CloseDate", 540, DateBucket.Month, 1, "TRUNC(" + CloseDate + ", 'MM')", "2026-03-01 00:00:00", "2026-03-01")]
         [TestCase("CloseDate", 540, DateBucket.Quarter, 1, "TRUNC(" + CloseDate + ", 'Q')", "2026-01-01 00:00:00", "2026-01-01")]
-        [TestCase("CloseDate", 540, DateBucket.Quarter, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + CloseDate + ", - 3), 'Q'), 3)", "2026-01-01 00:00:00", "2026-01-01")]
+        [TestCase("CloseDate", 540, DateBucket.Quarter, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + CloseDate + ", -3), 'Q'), 3)", "2026-01-01 00:00:00", "2026-01-01")]
         [TestCase("CloseDate", 540, DateBucket.Year, 1, "TRUNC(" + CloseDate + ", 'YYYY')", "2026-01-01 00:00:00", "2026-01-01")]
-        [TestCase("CloseDate", 540, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + CloseDate + ", - 3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
+        [TestCase("CloseDate", 540, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + CloseDate + ", -3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
         //UTC で保存した日時は時差を足してから丸める
         [TestCase("Created", 540, DateBucket.Hour, 1, "TRUNC(" + Created540 + ", 'HH')", "2026-03-05 09:00:00", "2026-03-05 09:00:00")]
         [TestCase("Created", 540, DateBucket.Day, 1, "TRUNC(" + Created540 + ")", "2026-03-05 00:00:00", "2026-03-05")]
         [TestCase("Created", 540, DateBucket.Month, 1, "TRUNC(" + Created540 + ", 'MM')", "2026-03-01 00:00:00", "2026-03-01")]
-        [TestCase("Created", 540, DateBucket.Quarter, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created540 + ", - 3), 'Q'), 3)", "2026-01-01 00:00:00", "2026-01-01")]
-        [TestCase("Created", 540, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created540 + ", - 3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
+        [TestCase("Created", 540, DateBucket.Quarter, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created540 + ", -3), 'Q'), 3)", "2026-01-01 00:00:00", "2026-01-01")]
+        [TestCase("Created", 540, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created540 + ", -3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
         [TestCase("Created", -300, DateBucket.Day, 1, "TRUNC(" + CreatedMinus300 + ")", "2026-03-04 00:00:00", "2026-03-04")]
         //時差 0 なら時差の式は入らない
         [TestCase("Created", 0, DateBucket.Hour, 1, "TRUNC(" + Created + ", 'HH')", "2026-03-05 00:00:00", "2026-03-05 00:00:00")]
@@ -323,7 +325,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("Created", 0, DateBucket.Month, 1, "TRUNC(" + Created + ", 'MM')", "2026-03-01 00:00:00", "2026-03-01")]
         [TestCase("Created", 0, DateBucket.Quarter, 1, "TRUNC(" + Created + ", 'Q')", "2026-01-01 00:00:00", "2026-01-01")]
         [TestCase("Created", 0, DateBucket.Year, 1, "TRUNC(" + Created + ", 'YYYY')", "2026-01-01 00:00:00", "2026-01-01")]
-        [TestCase("Created", 0, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created + ", - 3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
+        [TestCase("Created", 0, DateBucket.Year, 4, "ADD_MONTHS(TRUNC(ADD_MONTHS(" + Created + ", -3), 'YYYY'), 3)", "2025-04-01 00:00:00", "2025-04-01")]
         public async Task 日付と日時を区切って軸にするとキーは期間の開始(string field, int utcOffsetMinutes, DateBucket bucket, int fiscalYearStartMonth, string expression, string returned, string expectedKey)
         {
             Respond(new()
@@ -342,7 +344,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //丸めた値は時刻まで持つことがあるので、日時の形にして受け取る
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select TO_CHAR({expression}, 'YYYY-MM-DD HH24:MI:SS') as g0, {NullFlag(expression)} as z0, count(*) as m0, count(*) as n" +
-                $" from customrecord_deal group by {expression}, {NullFlag(expression)} order by z0, g0"));
+                $" from customrecord_deal a0 group by {expression}, {NullFlag(expression)} order by 2, 1"));
 
             //鍵は期間の開始日 (時は開始時刻)
             object key = bucket == DateBucket.Hour
@@ -371,9 +373,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             });
 
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
-                "select min(customrecord_deal.custrecord_qty) as m0, max(customrecord_deal.custrecord_amount) as m1," +
-                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m2, TO_CHAR(max(SYS_EXTRACT_UTC(customrecord_deal.created)), 'YYYY-MM-DD HH24:MI:SS') as m3," +
-                " min(customrecord_deal.name) as m4, max(customrecord_deal.id) as m5, count(*) as n from customrecord_deal"));
+                "select min(a0.custrecord_qty) as m0, max(a0.custrecord_amount) as m1," +
+                " TO_CHAR(min(a0.custrecord_closedate), 'YYYY-MM-DD') as m2, TO_CHAR(max(SYS_EXTRACT_UTC(a0.created)), 'YYYY-MM-DD HH24:MI:SS') as m3," +
+                " min(a0.name) as m4, max(a0.id) as m5, count(*) as n from customrecord_deal a0"));
             var values = result.Rows.Single().Values.Select(e => e.GetValue()).ToList();
             Assert.That(values[0], Is.TypeOf<decimal>().And.EqualTo(1m));
             Assert.That(values[1], Is.TypeOf<decimal>().And.EqualTo(1000.5m));
@@ -398,11 +400,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 Measures = { Measure(AggregateFunction.Min, "CloseDate.Value"), Measure(AggregateFunction.Max, "Created.Value") },
             });
 
-            var g = "customrecord_deal.custrecord_status";
+            var g = "a0.custrecord_status";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select {g} as g0, {NullFlag(g)} as z0, {StatusRank} as r0," +
-                " TO_CHAR(min(customrecord_deal.custrecord_closedate), 'YYYY-MM-DD') as m0, TO_CHAR(max(SYS_EXTRACT_UTC(customrecord_deal.created)), 'YYYY-MM-DD HH24:MI:SS') as m1, count(*) as n" +
-                $" from customrecord_deal group by {g}, {NullFlag(g)}, {StatusRank} order by z0, r0, g0"));
+                " TO_CHAR(min(a0.custrecord_closedate), 'YYYY-MM-DD') as m0, TO_CHAR(max(SYS_EXTRACT_UTC(a0.created)), 'YYYY-MM-DD HH24:MI:SS') as m1, count(*) as n" +
+                $" from customrecord_deal a0 group by {g}, {NullFlag(g)}, {StatusRank} order by 2, 3, 1"));
             Assert.That(result.Rows[0].Value(0), Is.EqualTo(new DateOnly(2026, 1, 2)));
             Assert.That(result.Rows[0].Value(1), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7)));
             Assert.That(result.Rows[1].Values, Is.All.TypeOf<NullValue>());
@@ -417,20 +419,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         };
 
         const string SumByCustomerSelect =
-            "select customrecord_deal.custrecord_customer as g0, case when customrecord_deal.custrecord_customer is null then 1 else 0 end as z0," +
-            " min(customer_0.companyname) as d0, count(*) as m0, sum(customrecord_deal.custrecord_amount) as m1, count(*) as n" +
-            " from customrecord_deal left join customer customer_0 on customrecord_deal.custrecord_customer = customer_0.id" +
-            " group by customrecord_deal.custrecord_customer, case when customrecord_deal.custrecord_customer is null then 1 else 0 end";
+            "select a0.custrecord_customer as g0, case when a0.custrecord_customer is null then 1 else 0 end as z0," +
+            " count(*) as m0, sum(a0.custrecord_amount) as m1, min(a1.companyname) as m2, count(*) as n" +
+            " from customrecord_deal a0 left join customer a1 on a0.custrecord_customer=a1.id" +
+            " group by a0.custrecord_customer, case when a0.custrecord_customer is null then 1 else 0 end";
 
         const string SumByCustomerGroupCount =
-            "select count(*) as nsx0 from (select 1 as c_l_b_g from customrecord_deal left join customer customer_0 on customrecord_deal.custrecord_customer = customer_0.id" +
-            " group by customrecord_deal.custrecord_customer, case when customrecord_deal.custrecord_customer is null then 1 else 0 end";
+            "select count(*) as cnt from (select 1 as c from customrecord_deal a0 left join customer a1 on a0.custrecord_customer=a1.id" +
+            " group by a0.custrecord_customer, case when a0.custrecord_customer is null then 1 else 0 end";
 
         static List<Dictionary<string, string>> CustomerRows() => new()
         {
-            Row(("g0", "3"), ("z0", "0"), ("d0", "Acme"), ("m0", "4"), ("m1", "900"), ("n", "4")),
-            Row(("g0", "7"), ("z0", "0"), ("d0", "Beta"), ("m0", "2"), ("m1", "500.5"), ("n", "2")),
-            Row(("g0", "9"), ("z0", "0"), ("d0", "Gamma"), ("m0", "1"), ("m1", "101"), ("n", "1")),
+            Row(("g0", "3"), ("z0", "0"), ("m0", "4"), ("m1", "900"), ("m2", "Acme"), ("n", "4")),
+            Row(("g0", "7"), ("z0", "0"), ("m0", "2"), ("m1", "500.5"), ("m2", "Beta"), ("n", "2")),
+            Row(("g0", "9"), ("z0", "0"), ("m0", "1"), ("m1", "101"), ("m2", "Gamma"), ("n", "1")),
         };
 
         [Test]
@@ -443,7 +445,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var result = await AggregateAsync(condition);
 
             var call = _h.Fake.SuiteQlCalls.Single();
-            Assert.That(call.Q, Is.EqualTo(SumByCustomerSelect + " order by 5 desc, z0, 3, g0"));
+            Assert.That(call.Q, Is.EqualTo(SumByCustomerSelect + " order by 4 desc, 2, 5, 1"));
             Assert.That((call.Limit, call.Offset), Is.EqualTo((1000, 0)));
             //返った順のまま
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new[] { "3", "7", "9" }));
@@ -463,8 +465,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by z0, 3, g0",
-                "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
+                SumByCustomerSelect + " having sum(a0.custrecord_amount) > 100.5 order by 2, 5, 1",
+                "select count(*) as cnt from customrecord_deal a0 " + CustomerJoin,
             }));
             //HAVING で外れた行も含めた、条件に合った行数
             Assert.That(result.TotalCount, Is.EqualTo(10));
@@ -486,11 +488,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " having sum(customrecord_deal.custrecord_amount) > 100.5 order by 5 desc, z0, 3, g0",
-                "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
-                SumByCustomerGroupCount + " having sum(customrecord_deal.custrecord_amount) > 100.5) c_l_b_agg",
+                SumByCustomerSelect + " having sum(a0.custrecord_amount) > 100.5 order by 4 desc, 2, 5, 1",
+                "select count(*) as cnt from customrecord_deal a0 " + CustomerJoin,
+                SumByCustomerGroupCount + " having sum(a0.custrecord_amount) > 100.5) nsagg",
             }));
-            //本体のページング句 (offset 0 rows fetch next 3 rows only) は URL の limit / offset になる
+            //上限は URL の limit / offset にする (文にページング句を書かない)
             Assert.That((calls[0].Limit, calls[0].Offset), Is.EqualTo((3, 0)));
             var request = _h.Fake.Requests.First(e => e.IsSuiteQl);
             Assert.That(request.Url, Is.EqualTo(FakeNetSuite.RestUrl + "/query/v1/suiteql?limit=3&offset=0"));
@@ -514,9 +516,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                SumByCustomerSelect + " order by z0, 3, g0",
-                "select count(*) as nsx0 from customrecord_deal " + CustomerJoin,
-                SumByCustomerGroupCount + ") c_l_b_agg",
+                SumByCustomerSelect + " order by 2, 5, 1",
+                "select count(*) as cnt from customrecord_deal a0 " + CustomerJoin,
+                SumByCustomerGroupCount + ") nsagg",
             }));
             Assert.That(result.Rows, Has.Count.EqualTo(2));
             Assert.That(result.TotalCount, Is.EqualTo(6));
@@ -542,17 +544,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 WithinGroupsOf = new AggregateCondition("Deal") { Groups = { new ValueGroup { Variable = "Status.Value" } }, Measures = { Measure(AggregateFunction.Sum, "Amount.Value") } },
             });
 
-            const string month = "TRUNC(customrecord_deal.custrecord_closedate, 'MM')";
-            const string status = "customrecord_deal.custrecord_status";
+            const string month = "TRUNC(a0.custrecord_closedate, 'MM')";
+            const string status = "a0.custrecord_status";
             //派生表の中は軸を TO_CHAR で包まない (外の式と日付同士で比べるため)
+            //派生表の中は別の別名 (a1)。派生表そのものは a2
+            const string innerStatus = "a1.custrecord_status";
+            var innerRank = StatusRank.Replace(status, innerStatus);
             var within =
-                $"select {status} as g0, {NullFlag(status)} as z0, {StatusRank} as r0, sum(customrecord_deal.custrecord_amount) as m0, count(*) as n" +
-                $" from customrecord_deal group by {status}, {NullFlag(status)}, {StatusRank}";
+                $"select {innerStatus} as g0, {NullFlag(innerStatus)} as z0, {innerRank} as r0, sum(a1.custrecord_amount) as m0, count(*) as n" +
+                $" from customrecord_deal a1 group by {innerStatus}, {NullFlag(innerStatus)}, {innerRank}";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 $"select TO_CHAR({month}, 'YYYY-MM-DD HH24:MI:SS') as g0, {NullFlag(month)} as z0, {status} as g1, {NullFlag(status)} as z1, {StatusRank} as r1," +
-                " sum(customrecord_deal.custrecord_amount) as m0, count(*) as n from customrecord_deal" +
-                $" inner join ({within}) c_l_b_sel on ({status} = c_l_b_sel.g0 or ({status} is null and c_l_b_sel.g0 is null))" +
-                $" group by {month}, {NullFlag(month)}, {status}, {NullFlag(status)}, {StatusRank} order by z0, g0, z1, r1, g1"));
+                " sum(a0.custrecord_amount) as m0, count(*) as n from customrecord_deal a0" +
+                $" inner join ({within}) a2 on ({status} = a2.g0 or ({status} is null and a2.g0 is null))" +
+                $" group by {month}, {NullFlag(month)}, {status}, {NullFlag(status)}, {StatusRank} order by 2, 1, 4, 5, 3"));
 
             Assert.That(result.Rows.Select(e => (e.Key(0), e.Key(1), e.Value(0))), Is.EqualTo(new[]
             {
@@ -566,10 +571,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task WithinGroupsOfの上限は派生表の中のページング句としてSuiteQLに送らない()
         {
-            //「合計の上位 2 件の得意先の行だけ」。本体は派生表の中に order by ... offset 0 rows fetch next 2 rows only を書く。
-            //このコネクターは本体のページング句を SuiteQL に書けないもの (URL の limit / offset に移すもの) として扱っているので、
-            //派生表の中のものも、そのまま送らず読み替えるか、送る前に拒否するのが正しい
-            Respond(new() { Row(("g0", "3"), ("z0", "0"), ("d0", "Acme"), ("m0", "900"), ("n", "4")) });
+            //「合計の上位 2 件の得意先の行だけ」。派生表の中の上限は URL の limit にできないので ROW_NUMBER で絞る (ページング句・派生表の中の order by・ROWNUM の形は SuiteQL が断る)
+            Respond(new() { Row(("g0", "3"), ("z0", "0"), ("m0", "900"), ("m1", "Acme"), ("n", "4")) });
             var condition = new AggregateCondition("Deal")
             {
                 Groups = { new ValueGroup { Variable = "Customer.Value" } },
@@ -592,6 +595,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 //送る前に拒否するのでもよい
             }
             Assert.That(_h.Fake.SuiteQlCalls.Select(e => e.Q), Has.None.Contains("fetch next"));
+            Assert.That(_h.Fake.SuiteQlCalls.Select(e => e.Q), Has.None.Contains("ROWNUM"));
+            Assert.That(_h.Fake.SuiteQlCalls.Select(e => e.Q), Has.Some.Contains("ROW_NUMBER() OVER (ORDER BY sum(a2.custrecord_amount) desc, case when a2.custrecord_customer is null then 1 else 0 end, min(a3.companyname), a2.custrecord_customer) as nsrn").And.Contains(") nsw where nsw.nsrn <= 2)"));
+            //派生表の中には order by を書かない
+            Assert.That(_h.Fake.SuiteQlCalls.Select(e => e.Q), Has.None.Contains(" order by 4 desc"));
         }
 
         // ---------------------------------------------------------------- 検索条件
@@ -619,18 +626,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var result = await AggregateAsync(condition);
 
             const string where =
-                " where (customrecord_deal.name like ? escape '\\') and (customrecord_deal.custrecord_status = ?) and (customrecord_deal.custrecord_closed = 'T')" +
-                " and (customrecord_deal.custrecord_amount >= 10.5) and (customrecord_deal.custrecord_closedate < TO_DATE('2026-04-01', 'YYYY-MM-DD'))" +
+                " where (a0.name like ? escape '\\') and (a0.custrecord_status = ?) and (a0.custrecord_closed = 'T')" +
+                " and (a0.custrecord_amount >= 10.5) and (a0.custrecord_closedate < TO_DATE('2026-04-01', 'YYYY-MM-DD'))" +
                 //日時の条件は UTC に直した列と比べる (本体は UTC で渡す)
-                " and (customrecord_deal.created >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')) and (customer_0.companyname = ?)";
-            const string status = "customrecord_deal.custrecord_status";
+                " and (a0.created >= FROM_TZ(TO_TIMESTAMP('2026-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')) and (a1.companyname = ?)";
+            const string status = "a0.custrecord_status";
             var groupBy = $" group by {status}, {NullFlag(status)}, {StatusRank}";
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls.Select(e => e.Q), Is.EqualTo(new[]
             {
-                $"select {status} as g0, {NullFlag(status)} as z0, {StatusRank} as r0, count(*) as m0, count(*) as n from customrecord_deal {CustomerJoin}{where}{groupBy} order by z0, r0, g0",
-                $"select count(*) as nsx0 from customrecord_deal {CustomerJoin}{where}",
-                $"select count(*) as nsx0 from (select 1 as c_l_b_g from customrecord_deal {CustomerJoin}{where}{groupBy}) c_l_b_agg",
+                $"select {status} as g0, {NullFlag(status)} as z0, {StatusRank} as r0, count(*) as m0, count(*) as n from customrecord_deal a0 {CustomerJoin}{where}{groupBy} order by 2, 3, 1",
+                $"select count(*) as cnt from customrecord_deal a0 {CustomerJoin}{where}",
+                $"select count(*) as cnt from (select 1 as c from customrecord_deal a0 {CustomerJoin}{where}{groupBy}) nsagg",
             }));
             //文字の値は ? の順に params へ (どの問い合わせにも)
             Assert.That(calls.Select(e => e.Params), Is.All.EqualTo(new[] { "%a\\%b%", "won", "Acme" }));
@@ -658,14 +665,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             }
 
             var queries = _h.Fake.SuiteQlCalls.Select(e => e.Q).ToList();
-            //上限つきなので、どれも集計の本体・行数・(軸があれば) グループ数
-            Assert.That(queries, Has.Count.EqualTo(1 + 1 + 3 * 3));
-            Assert.That(queries, Has.None.Contains("customrecord_deal.id"));
+            //軸なしは並びが無いので上限が付かず (本体は並びがあるときだけ上限を渡す) 集計の本体だけ。軸があれば上限つきで本体・行数・グループ数
+            Assert.That(queries, Has.Count.EqualTo(1 + 3 * 3));
+            Assert.That(queries, Has.None.Contains("a0.id"));
             Assert.That(queries, Has.None.Contains("\""));
             Assert.That(queries, Has.None.Contains("fetch").And.None.Contains(" offset "));
             //SuiteQL が受け付けない NUMTODSINTERVAL は残らない (時差は日数の数で足す)
             Assert.That(queries, Has.None.Contains("NUMTODSINTERVAL"));
-            Assert.That(queries, Has.Some.Contains("(SYS_EXTRACT_UTC(customrecord_deal.created) + ((540) / 1440))"));
+            Assert.That(queries, Has.Some.Contains("(SYS_EXTRACT_UTC(a0.created) + ((540) / 1440))"));
         }
 
         [Test]

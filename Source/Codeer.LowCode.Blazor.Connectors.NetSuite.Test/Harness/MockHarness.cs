@@ -1,6 +1,7 @@
 using NetSuite.Mock;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Design;
@@ -28,7 +29,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
         public HttpMessageHandler Handler { get; private set; } = null!;
         internal NetSuiteConnection Connection { get; private set; } = null!;
         public RecordingDbAccessor Inner { get; } = new();
-        public NetSuiteDbAccessor Accessor { get; private set; } = null!;
+        public ConnectorDbAccessor Accessor { get; private set; } = null!;
         public DesignData Design { get; private set; } = null!;
         public ModuleDataIO IO { get; private set; } = null!;
         /// <summary>メタ情報のファイルを書いたプロジェクト (一時フォルダ)。</summary>
@@ -58,7 +59,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
 
         /// <param name="mock">既定は mock-data.json。</param>
         /// <param name="editDesign">モジュールを足す・変えるとき (ModuleDataIO を作る前に呼ぶ)。</param>
-        /// <param name="metadataFile">NetSuiteDbAccessor に渡すメタ情報のファイル。null ならモックから <see cref="Project"/> に書いたもの。</param>
+        /// <param name="metadataFile">NetSuiteConnector に渡すメタ情報のファイル。null ならモックから <see cref="Project"/> に書いたもの。</param>
         public static async Task<MockHarness> StartAsync(MockNetSuite? mock = null, Action<NetSuiteConnectionSettings>? edit = null,
             Action<DesignData>? editDesign = null, NetSuiteMetadataFile? metadataFile = null)
         {
@@ -88,7 +89,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
                 metadataFile = h.Project.MetadataFile;
             }
             h.Connection = h.CreateConnection(settings);
-            h.Accessor = new NetSuiteDbAccessor(h.Inner, new[] { h.Connection }, metadataFile);
+            h.Accessor = new ConnectorDbAccessor(h.Inner, new NetSuiteConnector(h.Connection, metadataFile));
             h.Design = CreateDesign();
             editDesign?.Invoke(h.Design);
             h.IO = new ModuleDataIO(h.Design, new Auth(h), h.Accessor, null!);

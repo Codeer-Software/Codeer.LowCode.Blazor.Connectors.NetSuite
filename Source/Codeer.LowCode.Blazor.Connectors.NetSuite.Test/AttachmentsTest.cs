@@ -3,6 +3,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -23,7 +24,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
     {
         const string Folder = "100";
         const string Search = "customsearch_clb_transaction_files";
-        const string UpdateSql = "update \"salesorder\" set \"files\"=:p0 where \"id\"=:pid0";
 
         MockHarness _h = null!;
 
@@ -106,8 +106,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         static string Detach(params string[] ids)
             => new JsonArray(ids.Select(e => (JsonNode)new JsonObject { ["id"] = e, ["name"] = "x", ["deleted"] = true }).ToArray()).ToJsonString();
 
-        Task<int> UpdateAsync(string id, string? value)
-            => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, UpdateSql, new() { [":p0"] = value, [":pid0"] = id });
+        IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
+
+        static List<DbColumnValue> Values(params (string Column, object? Value)[] values) => values.Select(e => new DbColumnValue { ColumnName = e.Column, Value = e.Value }).ToList();
+
+        static DbColumnRef Column(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
+
+        //受注の列を書き換える (本体の保存を通さずにコネクターへ)
+        Task<bool> UpdateAsync(string id, params (string Column, object? Value)[] values)
+            => Connector.UpdateAsync(new DbUpdateCommand { Table = "salesorder", Values = Values(values), Key = Values(("id", id)) });
+
+        Task<bool> UpdateAsync(string id, string? files) => UpdateAsync(id, ("files", files));
 
         async Task<ModuleData?> ReadAsync(string module, string id)
             => (await _h.IO.GetListAsync(new SearchCondition(module)
@@ -213,7 +222,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 列を読まなければ保存検索を実行しない()
         {
             _h.Recorder.Clear();
-            var rows = await _h.Accessor.QueryAsync(TestConnections.DataSourceName, "select \"salesorder\".\"memo\" as \"a\" from \"salesorder\" order by \"salesorder\".\"id\"", new());
+            var rows = (await Connector.SelectAsync(new DbSelectQuery
+            {
+                Source = new DbRowSource { Table = "salesorder" },
+                Columns = { Column("memo") },
+                OrderBy = { new DbColumnOrder { Column = Column("id") } },
+            })).Rows;
             Assert.That(rows, Has.Count.EqualTo(4));
             Assert.That(SavedSearches, Is.Empty);
         }
@@ -227,10 +241,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(await FilesAsync("1"), Is.Null);
             Assert.That(SavedSearches, Is.Empty);
 
-            Assert.That(await UpdateAsync("2", Add("a.txt")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("2", Add("a.txt")), Is.True);
             Assert.That(Attached("2"), Has.Count.EqualTo(1));
             //外す指定は、保存検索で今のファイルを確かめられないので外さない
-            Assert.That(await UpdateAsync("1", Detach("500")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("1", Detach("500")), Is.True);
             Assert.That(Attached("1"), Is.EqualTo(new[] { "500", "501" }));
             Assert.That(Requests("!detach"), Is.Empty);
         }
@@ -284,7 +298,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 更新で足したファイルは設定のフォルダに登録して足した順に添付する()
         {
             _h.Recorder.Clear();
-            Assert.That(await UpdateAsync("2", Add("a.txt", "b.txt")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("2", Add("a.txt", "b.txt")), Is.True);
 
             var ids = Attached("2");
             Assert.That(ids.Select(e => _h.Mock.FindFile(e)!.Name), Is.EqualTo(new[] { "a.txt", "b.txt" }));
@@ -304,9 +318,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 項目とファイルを一緒に変えると本文を送ってから添付する()
         {
-            var result = await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "update \"salesorder\" set \"memo\"=:p0,\"files\"=:p1 where \"id\"=:pid0",
-                new() { [":p0"] = "Changed", [":p1"] = Add("a.txt"), [":pid0"] = "2" });
-            Assert.That(result, Is.EqualTo(1));
+            var result = await UpdateAsync("2", ("memo", "Changed"), ("files", Add("a.txt")));
+            Assert.That(result, Is.True);
             var writes = _h.Recorder.Requests.Where(e => e.Method == HttpMethod.Patch || e.Path.Contains("/document/") || e.Path.Contains("!attach")).Select(e => e.Method.Method).ToList();
             Assert.That(writes, Is.EqualTo(new[] { "PATCH", "POST", "POST" }));
             Assert.That(_h.Recorder.Requests.Single(e => e.Method == HttpMethod.Patch).Body, Is.EqualTo("""{"memo":"Changed"}"""));
@@ -350,12 +363,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             await _h.DisposeAsync();
             _h = await StartAsync(folder: false);
             _h.Recorder.Clear();
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "update \"salesorder\" set \"memo\"=:p0,\"files\"=:p1 where \"id\"=:pid0",
-                new() { [":p0"] = "Changed", [":p1"] = Add("a.txt"), [":pid0"] = "2" }));
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => UpdateAsync("2", ("memo", "Changed"), ("files", Add("a.txt"))));
             Assert.That(e!.Message, Does.Contain(nameof(NetSuiteConnectionSettings.AttachmentFolderId)));
             Assert.That(_h.Recorder.Requests.Any(r => r.Method == HttpMethod.Patch || r.Path.Contains("/document/")), Is.False);
             //外すだけならフォルダは要らない
-            Assert.That(await UpdateAsync("1", Detach("500")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("1", Detach("500")), Is.True);
             Assert.That(Attached("1"), Is.EqualTo(new[] { "501" }));
         }
 
@@ -378,7 +390,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 名前に引用符や円記号があっても登録でき本当の名前はattributesで送る()
         {
             _h.Recorder.Clear();
-            Assert.That(await UpdateAsync("2", Add("a\"b.txt", "c\\d.txt")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("2", Add("a\"b.txt", "c\\d.txt")), Is.True);
             Assert.That(Attached("2").Select(e => _h.Mock.FindFile(e)!.Name), Is.EqualTo(new[] { "a\"b.txt", "c\\d.txt" }));
             //multipart の data のファイル名は置き換えた安全な名前
             Assert.That(Uploads.Select(e => e.Body), Has.Some.Contain("filename=a_b.txt").Or.Some.Contain("filename=\"a_b.txt\""));
@@ -394,20 +406,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That((e!.Kind, e.RecordId), Is.EqualTo((NetSuiteErrorKind.WriteResultUnknown, "2")));
             Assert.That(e.Message, Does.Contain("(internal ID: 2) was saved").And.Contain("whether the file 'a.txt' was registered").And.Contain("broken")
                 .And.Contain("1 more file(s) to add were not sent."));
-        }
-
-        [Test]
-        public void 一括の追加の1件目で添付だけ失敗しても作成済みのIDと送っていない数が分かる()
-        {
-            FailOn("!attach", () => Error(HttpStatusCode.BadRequest, "Attach refused."));
-            var sql = "BEGIN\n  INSERT INTO \"salesorder\" (\"entity\",\"trandate\",\"item\",\"files\") VALUES (:p0_0,:p0_1,:p0_3,:p0_2);\n" +
-                "  INSERT INTO \"salesorder\" (\"entity\",\"trandate\",\"item\") VALUES (:p1_0,:p1_1,:p1_3);\nEND;";
-            var date = new DateOnly(2026, 6, 1);
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, sql,
-                new() { [":p0_0"] = "5", [":p0_1"] = date, [":p0_2"] = Add("a.txt"), [":p1_0"] = "5", [":p1_1"] = date, [":p0_3"] = Line, [":p1_3"] = Line }));
-            Assert.That((e!.CreatedIds, e.RecordId), Is.EqualTo((new[] { "5" }, "5")));
-            Assert.That(e.Message, Does.StartWith("No records of 2 were created before the error. Record 1 was created (internal ID: 5) but its files were not fully attached")
-                .And.Contain("The remaining 1 records were not sent."));
         }
 
         [Test]
@@ -431,7 +429,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             _h.Recorder.Clear();
 
             //500 は受注 1 のファイル・other は受注 2 のファイル・999 はどこにも無い
-            Assert.That(await UpdateAsync("1", Detach("500", other, "999")), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("1", Detach("500", other, "999")), Is.True);
 
             Assert.That(Attached("1"), Is.EqualTo(new[] { "501" }));
             Assert.That(Attached("2"), Is.EqualTo(new[] { other }));
@@ -446,7 +444,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var value = JsonNode.Parse(Add("a.txt"))!.AsArray();
             value.Add(new JsonObject { ["id"] = "501", ["name"] = "spec.csv", ["deleted"] = true });
             _h.Recorder.Clear();
-            Assert.That(await UpdateAsync("1", value.ToJsonString()), Is.EqualTo(1));
+            Assert.That(await UpdateAsync("1", value.ToJsonString()), Is.True);
             var order = _h.Recorder.Requests.Where(e => e.Path.Contains('!')).Select(e => e.Path.Contains("!attach") ? "attach" : "detach");
             Assert.That(order, Is.EqualTo(new[] { "attach", "detach" }));
             Assert.That(Attached("1").Select(e => _h.Mock.FindFile(e)!.Name), Is.EqualTo(new[] { "見積書.txt", "a.txt" }));
@@ -456,7 +454,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 無いレコードには何もしない()
         {
             _h.Recorder.Clear();
-            Assert.That(await UpdateAsync("99", Add("a.txt")), Is.EqualTo(0));
+            Assert.That(await UpdateAsync("99", Add("a.txt")), Is.False);
             Assert.That(Uploads, Is.Empty);
         }
 
@@ -464,7 +462,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 親のレコードを消してもFileCabinetのファイルは消さない()
         {
             var count = _h.Mock.FileCount;
-            Assert.That(await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "delete from \"salesorder\" where \"id\"=:pid0", new() { [":pid0"] = "1" }), Is.EqualTo(1));
+            await Connector.DeleteAsync(new DbDeleteCommand { Table = "salesorder", Key = Values(("id", "1")) });
             Assert.That(_h.Mock.FileCount, Is.EqualTo(count));
             Assert.That(_h.Recorder.Requests.Any(e => e.Path.Contains("/document/") || e.Path.Contains('!')), Is.False);
         }
@@ -530,38 +528,39 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void 作成の後の添付が失敗したらレコードのIDが分かる()
         {
             FailOn("!attach", () => Error(HttpStatusCode.BadRequest, "Attach refused."));
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.InsertAsync(TestConnections.DataSourceName,
-                "BEGIN INSERT INTO \"salesorder\"(\"entity\",\"trandate\",\"item\",\"files\") VALUES (:p0,:p1,:p3,:p2) RETURNING \"id\" INTO :returning_id; END;",
-                new() { [":p0"] = "5", [":p1"] = new DateOnly(2026, 6, 1), [":p2"] = Add("a.txt"), [":p3"] = Line }));
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new DbInsertCommand
+            {
+                Table = "salesorder",
+                Values = Values(("entity", "5"), ("trandate", new DateOnly(2026, 6, 1)), ("item", Line), ("files", Add("a.txt"))),
+                IdColumnNames = { "id" },
+            }));
             Assert.That(e!.RecordId, Is.EqualTo("5"));
             Assert.That(e.Message, Does.Contain("(internal ID: 5) was saved"));
         }
 
-        [Test]
-        public void 一括の追加で添付が失敗したら作成済みのIDにそのレコードも入る()
-        {
-            FailOn("!attach", () => Error(HttpStatusCode.BadRequest, "Attach refused."), times: 2);
-            var sql = "BEGIN\n  INSERT INTO \"salesorder\" (\"entity\",\"trandate\",\"item\",\"files\") VALUES (:p0_0,:p0_1,:p0_3,:p0_2);\n" +
-                "  INSERT INTO \"salesorder\" (\"entity\",\"trandate\",\"item\",\"files\") VALUES (:p1_0,:p1_1,:p1_3,:p1_2);\n  INSERT INTO \"salesorder\" (\"entity\",\"trandate\",\"item\") VALUES (:p2_0,:p2_1,:p2_3);\nEND;";
-            var date = new DateOnly(2026, 6, 1);
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, sql,
-                new() { [":p0_0"] = "5", [":p0_1"] = date, [":p0_2"] = Add("a.txt"), [":p1_0"] = "5", [":p1_1"] = date, [":p1_2"] = Add("b.txt"), [":p2_0"] = "5", [":p2_1"] = date,
-                    [":p0_3"] = Line, [":p1_3"] = Line, [":p2_3"] = Line }));
-            Assert.That(e!.CreatedIds, Is.EqualTo(new[] { "5", "6" }));
-            Assert.That(e.Message, Does.Contain("Record 2 was created (internal ID: 6) but its files were not fully attached").And.Contain("The remaining 1 records were not sent."));
-        }
-
         // ---------------------------------------------------------------- 条件・並び・集計には使えない
 
-        [TestCase("select \"salesorder\".\"id\" as \"a\" from \"salesorder\" where \"salesorder\".\"files\" like :p0", TestName = "条件")]
-        [TestCase("select \"salesorder\".\"id\" as \"a\" from \"salesorder\" order by \"salesorder\".\"files\"", TestName = "並び")]
-        [TestCase("select max(\"salesorder\".\"files\") as \"a\" from \"salesorder\"", TestName = "集計")]
-        [TestCase("select \"c\".\"id\" as \"a\", \"o\".\"files\" as \"b\" from \"customer\" \"c\" left join \"salesorder\" \"o\" on \"o\".\"entity\" = \"c\".\"id\"", TestName = "結合先の表")]
-        public void ファイルの列は主表の列として読むだけ(string sql)
+        [TestCase("where", TestName = "条件")]
+        [TestCase("order", TestName = "並び")]
+        [TestCase("aggregate", TestName = "集計")]
+        [TestCase("join", TestName = "結合先の表")]
+        public void ファイルの列は主表の列として読むだけ(string usage)
         {
             _h.Recorder.Clear();
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync(TestConnections.DataSourceName, sql,
-                new Dictionary<string, ParamAndRawDbTypeName> { [":p0"] = new() { Value = "%x%" } }));
+            var id = Column("id");
+            var files = Column("files");
+            AsyncTestDelegate read = usage switch
+            {
+                "where" => () => Connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "salesorder", Where = new DbContainsCondition { Column = files, Text = "x" } }, Columns = { id } }),
+                "order" => () => Connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "salesorder" }, Columns = { id }, OrderBy = { new DbColumnOrder { Column = files } } }),
+                "aggregate" => () => Connector.AggregateAsync(new DbAggregateQuery { Source = new DbRowSource { Table = "salesorder" }, Measures = { new DbAggregateMeasure { Function = AggregateFunction.Max, Column = files } } }),
+                _ => () => Connector.SelectAsync(new DbSelectQuery
+                {
+                    Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
+                    Columns = { Column("id"), Column("files", 0) },
+                }),
+            };
+            var e = Assert.ThrowsAsync<NetSuiteException>(read);
             Assert.That(e!.Message, Does.Contain("attachments column 'files'"));
             Assert.That(SavedSearches, Is.Empty);
         }
@@ -578,7 +577,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         // ---------------------------------------------------------------- ダウンロード
 
         Task<NetSuiteAttachmentFile?> DownloadAsync(string? module = "Order", string? id = "1", string? field = "Files", string? fileId = "500")
-            => _h.Accessor.GetAttachmentAsync(_h.IO, _h.Design, module, id, field, fileId);
+            => NetSuiteAttachments.GetAttachmentAsync(_h.Accessor, _h.IO, _h.Design, module, id, field, fileId);
 
         [Test]
         public async Task ダウンロードは保存検索の名前と中身を返す()

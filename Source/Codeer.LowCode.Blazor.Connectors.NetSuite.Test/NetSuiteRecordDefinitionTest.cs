@@ -109,12 +109,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Check("daysoverdue", typeof(long), "INTEGER");
             Check("creditlimit", typeof(decimal), "NUMBER");
             Check("startdate", typeof(DateOnly), "DATE");
-            Check("lastmodifieddate", typeof(DateTime), "TIMESTAMP WITH LOCAL TIME ZONE");
+            Check("lastmodifieddate", typeof(DateTime), "DATETIME");
             Check("subsidiary", typeof(string), "REFERENCE");
+            //UTC の時点の印は日時の列だけ
+            Assert.That(table.Columns.Where(e => e.IsUtcInstant).Select(e => e.Name), Is.EquivalentTo(new[] { "lastmodifieddate" }));
         }
 
         [Test]
-        public void requiredは項目の定義に残すが表の定義の列は全部nullable()
+        public void requiredの項目は表の定義でもnullableでない()
         {
             //項目の定義: required の項目は IsNullable が false、id は常に nullable
             var definition = Parse();
@@ -123,9 +125,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(definition.FindByColumn("creditlimit")!.IsNullable, Is.True);
             Assert.That(definition.FindByColumn("id")!.IsNullable, Is.True);
 
-            //表の定義: NOT NULL にすると本体が空の値を型の既定値 (0・0001-01-01・false) に置き換えて書くので、全部 nullable (必須は NetSuite が保存時に確かめる)
-            var columns = definition.ToTableDefinition().Columns;
-            Assert.That(columns.Select(e => e.IsNullable), Is.All.True);
+            //表の定義: 項目の定義のまま (本体はコネクターの列の空の値を既定値に置き換えないので、正直に返してよい)
+            var columns = definition.ToTableDefinition().Columns.ToDictionary(e => e.Name);
+            Assert.That(definition.Fields.All(e => columns[e.Column].IsNullable == e.IsNullable), Is.True);
+            Assert.That(columns["companyname"].IsNullable, Is.False);
+            Assert.That(columns["creditlimit"].IsNullable, Is.True);
         }
 
         [Test]

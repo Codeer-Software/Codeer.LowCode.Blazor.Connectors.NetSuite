@@ -25,13 +25,14 @@ NetSuite をデータソースの 1 つとして登録すると、DB のテー�
 }
 ```
 
-アプリとデザイナの `IDbAccessor` を包みます。
+アプリとデザイナの `IDbAccessor` を、本体の `ConnectorDbAccessor` に NetSuite のコネクター (`NetSuiteConnector`) を渡して包みます。
 
 ```csharp
 //アプリ (サーバー)
 //レコードの定義は、デザイナの Tools > NetSuite のメタ情報を更新 でデザインに保存したファイル (デザインと一緒に配られる) から読む
-var netSuite = new NetSuiteDbAccessor(new DbAccessor(dataSources), NetSuiteConnection.FromDataSources(dataSources),
-    NetSuiteMetadataFile.FromDeployedDesign(designFileDirectory));
+var metadataFile = NetSuiteMetadataFile.FromDeployedDesign(designFileDirectory);
+var netSuite = new ConnectorDbAccessor(new DbAccessor(dataSources),
+    NetSuiteConnection.FromDataSources(dataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray());
 
 //デザイナ (開いているプロジェクトのメタ情報のファイルから読む)
 var netSuite = NetSuiteDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
@@ -48,9 +49,9 @@ NetSuite の従業員をアプリのユーザーにするときは、ログイ�
 //1. 起動時 (クライアントとサーバーの両方。デザインを読む前)
 NetSuiteFieldsInitializer.Initialize();
 
-//2. NetSuiteDbAccessor をコントローラーから使えるようにする (例: DataService のプロパティ)
+//2. 包んだ IDbAccessor をコントローラーから使えるようにする (例: DataService のプロパティ)
 //3. ダウンロードの口 (NetSuiteAttachmentsFieldDesign.DownloadUrl) を置く。読めるかの判定は GetAttachmentAsync が持つ
-var file = await netSuite.GetAttachmentAsync(moduleDataIO, designData, module, id, field, fileId);
+var file = await NetSuiteAttachments.GetAttachmentAsync(netSuite, moduleDataIO, designData, module, id, field, fileId);
 ```
 
 一覧には、ファイルの列を持つ保存検索を NetSuite に 1 つ作って接続文字列に書きます。保存検索が無ければ、ファイルを足すことだけができます。

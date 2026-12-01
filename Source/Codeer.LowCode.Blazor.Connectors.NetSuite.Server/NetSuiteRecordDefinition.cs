@@ -84,17 +84,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// </summary>
         internal void AddAttachmentsField()
         {
-            if (IsLineTable || SuiteQlTranslator.GetTransactionType(Name) == null || FindByColumn(AttachmentsColumn) != null) return;
+            if (IsLineTable || SuiteQl.GetTransactionType(Name) == null || FindByColumn(AttachmentsColumn) != null) return;
             Fields.Add(new NetSuiteFieldDefinition { RestName = AttachmentsColumn, Column = AttachmentsColumn, Kind = NetSuiteFieldKind.Attachments });
         }
 
         /// <summary>
-        /// 明細の表の定義。取引の、SuiteQL の transactionline の行がそのまま行になる明細 (<see cref="SuiteQlTranslator.GetLineSublist"/>) だけ。それ以外は空。
+        /// 明細の表の定義。取引の、SuiteQL の transactionline の行がそのまま行になる明細 (<see cref="SuiteQl.GetLineSublist"/>) だけ。それ以外は空。
         /// 表名は &lt;レコード名&gt;_&lt;明細の列名&gt; (小文字)。列は uniquekey・transaction (親への参照)・linesequencenumber と、行の項目 (line を除く)。
         /// </summary>
         internal List<NetSuiteRecordDefinition> CreateLineTables()
         {
-            if (IsLineTable || SuiteQlTranslator.GetLineSublist(Name) is not { } lineSublist) return new();
+            if (IsLineTable || SuiteQl.GetLineSublist(Name) is not { } lineSublist) return new();
             //transactionline は取引の明細を区別せずに持つので、ほかの明細の表は作らない (作ると同じ行を別の表として見せてしまう)
             return Fields.Where(e => e.Kind == NetSuiteFieldKind.Sublist && string.Equals(e.RestName, lineSublist, StringComparison.OrdinalIgnoreCase))
                 .Select(CreateLineTable).ToList();
@@ -110,7 +110,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 //行キー line は REST の明細の番号なので列にしない。名前が重なる項目は先の列を残す
                 //SuiteQL の名前に使えない項目は列にしない
-                if (field.RestName == "line" || !SuiteQlTranslator.IsIdentifier(field.Column) || table.FindByColumn(field.Column) != null) continue;
+                if (field.RestName == "line" || !SuiteQl.IsIdentifier(field.Column) || table.FindByColumn(field.Column) != null) continue;
                 table.Fields.Add(new NetSuiteFieldDefinition { RestName = field.RestName, Column = field.Column, Kind = field.Kind, IsNullable = field.IsNullable, Choices = field.Choices });
             }
             return table;
@@ -130,8 +130,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     NetSuiteFieldKind.Integer => (typeof(long), "INTEGER"),
                     NetSuiteFieldKind.Number => (typeof(decimal), "NUMBER"),
                     NetSuiteFieldKind.Date => (typeof(DateOnly), "DATE"),
-                    //UTC の瞬間を持つ列型の名前にしておく (デザイナが DateTimeField の SaveAsUtc を既定でオンにする)
-                    NetSuiteFieldKind.DateTime => (typeof(DateTime), "TIMESTAMP WITH LOCAL TIME ZONE"),
+                    //UTC の時点 (下の IsUtcInstant。デザイナが DateTimeField の SaveAsUtc を既定でオンにする)
+                    NetSuiteFieldKind.DateTime => (typeof(DateTime), "DATETIME"),
                     NetSuiteFieldKind.Reference => (typeof(string), "REFERENCE"),
                     //明細は行の JSON 配列の文字列 (列モードの一覧で読み書きする)
                     NetSuiteFieldKind.Sublist => (typeof(string), "CLOB"),
@@ -144,9 +144,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     Name = field.Column,
                     NetTypeFullName = netType.FullName!,
                     RawDbTypeName = rawType,
-                    //必須の項目も null を許す列として見せる。NOT NULL にすると、本体が空の値を型の既定値 (0・0001-01-01・false) に置き換えて書いてしまう。
-                    //必須かどうかは NetSuite が保存のときに確かめる
-                    IsNullable = true,
+                    //メタ情報の必須 (required) をそのまま返す (デザイナが必須を提案する)。本体はコネクターの列の空の値を置き換えない。
+                    //必須かどうかは最後には NetSuite が保存のときに確かめる
+                    IsNullable = field.IsNullable,
+                    //日時は UTC の時点として読み書きする (SuiteQl.ToUtc)
+                    IsUtcInstant = field.Kind == NetSuiteFieldKind.DateTime,
                 });
             }
             return table;
@@ -176,7 +178,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 if (_ignoredProperties.Contains(property.Name)) continue;
                 var column = property.Name.ToLowerInvariant();
-                if (!SuiteQlTranslator.IsIdentifier(column) || columns.Contains(column)) continue;
+                if (!SuiteQl.IsIdentifier(column) || columns.Contains(column)) continue;
 
                 var kind = GetKind(property.Value);
                 var choices = kind == null ? null : GetChoices(property.Value);

@@ -142,8 +142,11 @@ namespace NetSuite.Mock
             {
                 //実物と同じく、ヘッダの部門 (department) の列は無く、場所 (location) は主の行が値を持つ取引では空 (どちらも transactionline の主の行にある)
                 var columns = transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Distinct().Where(e => !string.Equals(e, "department", StringComparison.OrdinalIgnoreCase)).ToList();
+                //仕入請求・クレジットメモの合計と税は、実物と同じく REST のヘッダの値と符号を逆にして見せる
+                string HeaderColumn(MockRecordType record, MockField field, string c)
+                    => ReversedHeaderTypes.Contains(record.TransactionType) && ReversedHeaderColumns.Contains(c) ? $"-\"{c}\" as \"{c}\"" : SuiteQlColumn(field, $"\"{c}\"");
                 var selects = transactions.Select(record => $"select id, '{record.TransactionType}' as type" +
-                    string.Concat(columns.Select(c => record.Fields.FirstOrDefault(f => f.Column == c) is { } field && !IsMainLineOnly(record, c) ? ", " + SuiteQlColumn(field, $"\"{c}\"") : $", NULL as \"{c}\"")) +
+                    string.Concat(columns.Select(c => record.Fields.FirstOrDefault(f => f.Column == c) is { } field && !IsMainLineOnly(record, c) ? ", " + HeaderColumn(record, field, c) : $", NULL as \"{c}\"")) +
                     $" from \"{record.Name}\"");
                 Execute($"create view \"transaction\" as {string.Join(" union all ", selects)}");
             }
@@ -193,6 +196,10 @@ namespace NetSuite.Mock
         //transactionline で REST の明細の値と符号が逆になる取引 (transaction.type) と列 (実物: 受注・請求書・見積・商談の quantity / amount / grossamt / tax1amt。rate は同じ)
         static readonly HashSet<string> ReversedLineTypes = new(StringComparer.OrdinalIgnoreCase) { "SalesOrd", "CustInvc", "Estimate", "Opprtnty" };
         static readonly HashSet<string> ReversedLineColumns = new(StringComparer.OrdinalIgnoreCase) { "quantity", "amount", "grossamt", "tax1amt" };
+
+        //transaction で REST のヘッダの値と符号が逆になる取引 (transaction.type) と列 (実物: 仕入請求・クレジットメモの total / taxtotal)
+        static readonly HashSet<string> ReversedHeaderTypes = new(StringComparer.OrdinalIgnoreCase) { "VendBill", "CustCred" };
+        static readonly HashSet<string> ReversedHeaderColumns = new(StringComparer.OrdinalIgnoreCase) { "total", "taxtotal" };
 
         /// <summary>
         /// SuiteQL の表名 → それを読む SQLite のビュー。読めない表なら null

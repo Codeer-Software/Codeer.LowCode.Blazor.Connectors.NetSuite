@@ -18,14 +18,15 @@ NuGet パッケージ `Codeer.LowCode.Blazor.Connectors.NetSuite.Server` / `Code
 Source/
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.slnx
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.Server/ # サーバー側ライブラリ (WPF・ASP.NET に依存しない)
-│   ├── NetSuiteDbAccessor.cs          # IDbAccessor のデコレータ (公開の入口)
+│   ├── NetSuiteConnector.cs           # 本体の IDataSourceConnector の実装 (公開の入口。ホストが本体の ConnectorDbAccessor に渡す)。読み出し・件数・集計 = SuiteQL、作成・更新・削除 = REST
 │   ├── NetSuiteConnection.cs          # 接続 1 つ: 認証・送信 (再試行・エラー分類)・定義の取得 (メタ情報の更新のときだけ)・SuiteQL・レコード操作
 │   ├── NetSuiteMetadataFile.cs        # メタ情報のファイル (デザインのサーバー専用ファイル) の書き出しと読み込み。FromProject / FromDeployedDesign / UpdateAsync
 │   ├── NetSuiteConnectionSettings.cs  # ConnectionString "Provider=NetSuite;..." の読み取り
 │   ├── NetSuiteRecordDefinition.cs    # REST メタデータ (JSON Schema) → 列の定義
-│   ├── SuiteQlTranslator.cs           # 本体の SQL → SuiteQL / レコード操作
+│   ├── SuiteQlBuilder.cs              # 本体の問い合わせの部品 (DbSelectQuery / DbRowSource / DbAggregateQuery) → SuiteQL の文
+│   ├── SuiteQl.cs                     # SuiteQL の値の書き方・取引の種別・符号が逆の列・主の行の列などの対応表
 │   ├── NetSuiteSublistJson.cs         # 明細の列の値 (行の JSON 配列) と REST の明細の本文の変換・更新の差分
-│   ├── NetSuiteAttachments.cs         # 添付の列 (files) の値の解釈 (足す base64 / 外す deleted)・読んだファイルの JSON
+│   ├── NetSuiteAttachments.cs         # 添付の列 (files) の値の解釈 (足す base64 / 外す deleted)・読んだファイルの JSON・ダウンロードの入口 (GetAttachmentAsync)
 │   ├── NetSuiteAttachmentFile.cs      # ダウンロードの結果 (GetAttachmentAsync が返す)
 │   ├── NetSuiteLoginProvider.cs       # アプリのログインを NetSuite のアカウントで (Extras の外部ログインの口 IExternalLoginProvider の NetSuite 版)。本人 = sub の従業員の internal ID
 │   └── NetSuiteException.cs
@@ -38,7 +39,7 @@ Source/
 ├── NetSuite.Mock/   # NetSuite のモック (ASP.NET Core・SQLite のインメモリ)。利用者が手元で起動して試す用。パッケージにしない
 │   ├── MockNetSuite.cs                # 定義・データ・トークンを持ち、REST の要求に応える
 │   ├── MockNetSuiteEndpoints.cs       # /services/rest/... の結び付け (MapMockNetSuite。テストは TestServer で同じものを立てる)
-│   ├── MockSuiteQl.cs                 # SuiteQL を SQLite で動かす (文の確認・ROWNUM の書き換え・日時に日数の数を足す式・連携用のユーザーの時刻帯・Oracle の関数。NUMTODSINTERVAL は実物と同じく 400)
+│   ├── MockSuiteQl.cs                 # SuiteQL を SQLite で動かす (文の確認・ROWNUM は断る・日時に日数の数を足す式・連携用のユーザーの時刻帯・Oracle の関数。NUMTODSINTERVAL は実物と同じく 400)
 │   ├── MockRecordType.cs              # mock-data.json の読み取りと値の変換
 │   ├── MockFileCabinet.cs             # File Cabinet (登録・属性・中身)・!attach / !detach・保存検索 (取引に付いたファイル。ページ送り)
 │   ├── MockOidc.cs                    # アプリのログイン用の OpenID Connect のプロバイダ (discovery・認可の画面・認可コード + PKCE・JWKS・PS256 の ID トークン)。相手は employee の行
@@ -47,8 +48,10 @@ Source/
 │                                    # MockLoginAccountTest = Extras の LoginAccountStore の SQL がコネクターを通るか
 ├── Example/                         # サンプル (パッケージにしない)。動かし方は Docs/Example.md
 │   ├── LowCodeApp.Designer/         # コネクターを組み込んだデザイナ (WPF・net8)。結線の見本 (App.xaml.cs / DbAccessorFactory.cs) 兼 GUI テストの対象。Design の AppUser のため Extras.Designer も組み込む
-│   ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。Starter の Cookie ホストを StarterTool export-app で書き出したもの
-│   │                                # テンプレートとの違い: DataService.cs の NetSuiteDbAccessor の結線 (メタ情報は配られたデザインから・NetSuite プロパティ)・.Server と無印の ProjectReference・
+│   ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。Starter の Cookie ホストを StarterTool export-app で書き出したもの (Starter ffe96d2 に合わせ済み)
+│   │                                # テンプレートとの違い: DataService.cs の結線 (ConnectorDbAccessor + NetSuiteConnector。メタ情報は配られたデザインから・ModuleDbAccess)・.Server と無印の ProjectReference・
+│   │                                # ModuleDbAccess を渡す所 (AccountController・ExtrasController・CookieAuthentication・ExternalLoginUserResolver・Extras/AIChatAgentTable・Extras/ExtrasApiTable・Jobs/JobRuntimeHost のサービスアカウント)・
+│   │                                # NetSuite のログイン (Extras/ExternalLoginTable・SystemConfig.NetSuiteLogin)・ExceptionHandlerUtils の NetSuite の文言と UnrevertedRecords の書き添え・
 │   │                                # 添付ファイル (NetSuiteFieldsInitializer の呼び出し 2 か所・Controllers/NetSuiteAttachmentsController.cs・ExceptionHandlerUtils の添付の文言)・appsettings (Main = SQLite / NetSuite)・パッケージの版 (公開済みの版)
 │   │                                # NetSuite の接続文字列は appsettings に書かない (環境変数 ConnectionStrings__NetSuite)
 │   ├── Design/                      # デザインのプロジェクト。Customer / Subsidiary / CustomRecordSample / Item / SalesOrder (+ 行 SalesOrderItem。添付ファイル Files は詳細と一覧) / SalesOrderLine (明細の表) / Employee (NetSuite)・AppUser (SQLite。NetSuite従業員ID の列 = 外部ログイン名)・ServerFiles/netsuite.NetSuite.metadata.json (モックから書き出したメタ情報。テストが一致を確かめる)
@@ -107,20 +110,19 @@ dotnet test Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest --no-build
 - 一覧・検索はモックの初期データ (mock-data.json) を前提にしている
 - 画面の変化は条件待ち (上限 30 秒 = `WebDriverManager.WaitTimeout`)。超えたらフリーズとして失敗にする。失敗するとスクリーンショットとサーバーの出力が残る
 - ログインのテストはモックを https (ASP.NET Core の開発用証明書) で立てる。`dotnet dev-certs https --trust` 済みのマシンで動かす (OpenID Connect の discovery は https でしか読まれない)
-- ログインの方式 2 (ユーザーモジュール = Employee) は `[Ignore]`。Example の `ExternalLoginUserResolver` などが `LoginAccountStore.Create(design, dataService.DbAccess)` に包む前の `DbAccessor` を渡すため
-  (`DbAccess` の型を `IDbAccessor` にすると `ModuleDataController` の `DbAccess.ClearAsync()` がコンパイルできない)
+- ログインの方式 2 (ユーザーモジュール = Employee) も動かす。Example はログイン (`LoginAccountStore` など) に包んだ `ModuleDbAccess` を渡す (`DbAccess` は具象のまま。`ModuleDataController` の `DbAccess.ClearAsync()` が使う)
 
-## 設計: NetSuite を IDbAccessor として見せる
+## 設計: 本体のコネクターの口に NetSuite をつなぐ
 
-本体の `ModuleDataIO` は DB 処理 (`ModuleDataIOForDb`) を直接持っていて、データソースごとに処理を差し替える口は無い。
-一方 `IDbAccessor` は公開のインターフェースで、ホストが実装を渡す。デザイナも `IDbAccessorFactory` 経由で同じものを使う。
-そこで NetSuite 用のデータソースだけを横取りするデコレータ (`NetSuiteDbAccessor`) にした。**本体への変更は無い。**
+本体の `IDataSourceConnector` (core の `DataIO/Db/Connectors/`) を実装する。本体はモジュールのデータソースがコネクターの受け持ちなら、SQL の代わりに
+読み出し・件数・集計・書き込みの部品 (`DbSelectQuery` / `DbRowSource` / `DbAggregateQuery` / `DbInsertCommand` など) を組んでコネクターに渡す。
+ホストは `new ConnectorDbAccessor(dbAccessor, connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray())` で DbAccessor を包む (デザイナは `NetSuiteDesignerInitializer.CreateDbAccessor`)。
 
 ```
 ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = 本体のまま)
-  └─ ModuleDataIOForDb が SQL を組み立てる (NetSuite 用データソースは Oracle 方言)
-       └─ NetSuiteDbAccessor
-            ├─ NetSuite のデータソース → SuiteQlTranslator → NetSuiteConnection (REST)
+  └─ ModuleDataIOForDb
+       └─ ConnectorDbAccessor (本体)
+            ├─ NetSuite のデータソース → NetSuiteConnector → SuiteQlBuilder (読み出し・件数・集計) / REST (書き込み) → NetSuiteConnection
             └─ それ以外 → 包んだ IDbAccessor (DbAccessor)
 ```
 
@@ -128,42 +130,48 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 - 認可 (UserRead / DataRead 条件・フィールド権限)・インターセプタ (監査・編集履歴)・サーバー側スクリプト・リンクの結合が、DB のモジュールと同じ経路で効く。
   ブラウザから来るのは通常の検索条件と保存データだけで、SuiteQL・URL・レコード種別を直接指定する口は無い
-- デザイナの「テーブルからモジュール作成」・列のツリー・接続確認が、`GetCustomTableDefinitionsAsync` を返すだけで動く
+- デザイナの「テーブルからモジュール作成」・列のツリーが、表の定義 (`GetTableDefinitionsAsync`) を返すだけで動く
 - 設定は既存の DataSources に乗る (`ConnectionString` が `Provider=NetSuite;...`)。本体の設定の型もデザイナの UI も変えない
+- 本体が渡す値 (条件・キー・書く値) は、表の定義が返した列の型の値 (真偽は bool・数は decimal / long など)。コネクターで型を読み替えない
 
-### SQL の読み替え (SuiteQlTranslator)
+### SuiteQL への読み替え (SuiteQlBuilder)
 
-`GetDataSource` で `DataSourceType.Oracle` を返すので、本体は Oracle 方言で SQL を組む (SuiteQL は Oracle の書き方を受け付ける)。
-本体が組む形だけを受け付け、それ以外 (`;` を含む文・知らない形の書き込み) は拒否する。
-
-| 本体の SQL | NetSuite |
+| 本体の部品 | NetSuite |
 |---|---|
-| `select ... from "t" left join ... where ... order by ... offset N rows fetch next M rows only` | SuiteQL。引用符を外す・ページング句は URL の limit / offset へ・日付と日時の列は `TO_CHAR` で決まった形に・ページングつきなら並びの最後に `主表.id` (明細の表は `主表.uniquekey`) |
-| `BEGIN INSERT INTO "t"(...) VALUES (:p0,...) RETURNING "id" INTO :returning_id; END;` | `POST record/v1/t`。Location の末尾が Id (`args[":returning_id"]` にも入れる = 本体はそこから読む) |
-| `update "t" set "c"=:p0,... where "id"=:pid0 [and ...]` | `PATCH record/v1/t/{id}`。追加条件があれば先に `select count(*)` で確かめる |
-| `delete from "t" where "id"=:pid0 [and ...]` | `DELETE record/v1/t/{id}` |
-| `BEGIN INSERT ...; INSERT ...; END;` (一括) | 1 件ずつ POST |
+| `SelectAsync(DbSelectQuery)` | SuiteQL。`Limit` / `Offset` は URL の limit / offset へ・日付と日時の列は `TO_CHAR` で決まった形に・並びの最後にいつも `主表.id` (明細の表は `主表.uniquekey`。並びに既にあれば足さない。Limit の有無によらない)。`IncludeTotalCount` なら同じ呼び出しの中で下の count の文も送って `TotalCount` に入れる (応答の `totalResults` は実物で確かめていない。`Docs/03` の Q-D6) |
+| (件数) | 口には無い (本体は `IncludeTotalCount`)。内部の `CountAsync` (private) が `select count(*)` の SuiteQL で数える (件数つきの読み出し・書き込みの前の確かめ)。応答が空・数でなければ 0 と読まずに `NetSuiteException` |
+| `AggregateAsync(DbAggregateQuery)` | 集計の SuiteQL (下記の集計の並び・時差) |
+| `InsertAsync(DbInsertCommand)` | `POST record/v1/t` (REST の URL の t はメタ情報の名前。来た表の名前は大文字・小文字が違うことがある。`GetTableDefinitionAsync` は来た名前で定義を返す)。Location の末尾が Id (Id の列は `id` だけ) |
+| `UpdateAsync(DbUpdateCommand)` | `PATCH record/v1/t/{id}`。版・条件 (`ExpectedVersion` / `Where`。本体が付けるのは楽観ロックの版と論理削除のモジュールの「削除済みでない」だけ) があれば先に件数で確かめる (版の値が null なら `is null`)。書けたかを bool で返す |
+| `DeleteAsync(DbDeleteCommand)` | `DELETE record/v1/t/{id}` (本体は Id だけを渡す) |
 
 - パラメータ: 文字は `?` + `params` (値はすべて JSON の文字列)。数値・真偽 (`'T'` / `'F'`)・日付 (`TO_DATE(...)`) は決まった書式のリテラルにして埋める
-  (利用者の文字列は埋めない)。LIKE のエスケープ文字は本体の制御文字 (U+0001) から `\` に置き換える
+  (利用者の文字列は埋めない)。部分一致 (`DbContainsCondition`) は `like ? escape '\'` (`IsNot` なら `not like`) で、`%` と `_` を `\` で逃がす
+- 条件: 否定は本体が葉まで畳んで渡す (not の節は無い・and / or の子は空にならない)。葉はそのまま `in` / `not in`・`is null` / `is not null` (`DbIsNullCondition`)・`exists` / `not exists`。
+  比較・In・部分一致の値は null にならず、列が空の行は否定でも合わない約束なので、SuiteQL の「空との比較は偽」のまま書く。
+  定数は本体が畳むので、来るのは Where の根の `DbNoRowsCondition` (= `1=0`) だけ (全部の行は Where が null)
 - 表は、どの階層 (副問い合わせ・結合) でもメタ情報のファイルにあるもの (レコードと取引の明細の表) だけ。無ければ要求を送らずに `NetSuiteException` (`NotFound`。メタ情報の更新・デザインの配り直しを案内)
-- 結果: SuiteQL は値を文字列で返し、null の列を省く。select の項目を読んで、本体が付けた別名をキーに、列の種類に合わせた型で返す (本体は別名の大文字・小文字まで一致で探す)
+- 結果: SuiteQL は値を文字列で返し、null の列を省く (行は名前がキー)。select の項目は読む列の番号の別名 (`c0, c1, ...`) にし、その番号で `DbSelectQuery.Columns` の順の配列に置く (列の種類に合わせた型)
 - 取引のレコード (salesorder など): from / join の表を `(select nsh.<使う列>, ... from transaction nsh where nsh.type = '<種別>') <別名>` に置き換える
   (列は文の中で使われているものだけ。`select *` の派生表は実物で一部の列を外から読むと 500 になる)。
   ヘッダの部門 (department) と場所 (location) は `transaction` でなく取引の主の行 (`transactionline` の `mainline = 'T'`。取引に 1 行) が値を持つので、
   使うときは派生表の中で主の行を結合して読む (`_mainLineColumns`。実物で REST と一致を確かめた取引・項目だけ)。
-  種別は組み込みの対応表 (`SuiteQlTranslator._transactionTypes`。salesorder = SalesOrd ほか 16 種・大文字小文字を区別しない)。メタ情報の名前・定義・書き込みは REST のレコード名 (小文字) のまま
+  種別は組み込みの対応表 (`SuiteQl._transactionTypes`。salesorder = SalesOrd など・大文字小文字を区別しない)。メタ情報の名前・定義・書き込みは REST のレコード名 (小文字) のまま
 - 明細の列 (`NetSuiteFieldKind.Sublist`。下記): SuiteQL の select から外し、主表の id を必ず読む (本体が select していなければ `主表.id as nsxid` を足して結果からは外す)。
   行ごとに `GET record/v1/{type}/{id}?expandSubResources=true` を同時実行の枠の中で並べて送り、明細を行の JSON 配列 (文字列) にして返す。
   主表の select の項目に素の列として書かれたときだけ受け付け、結合先の表・条件・並び・集計に出たら `NetSuiteException` (`SublistNotSupported`)
-- 日時の列: `別名.列` を `SYS_EXTRACT_UTC(別名.列)` にする (select・条件・並び・集計のどこでも)。SuiteQL の日時は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから扱う (時差を数で持たない)。
-  ただし「列 比較 パラメータ」の条件だけは、列はそのままにして値を `FROM_TZ(TO_TIMESTAMP('UTC の日時', 書式), 'UTC')` にする (同じ列の `SYS_EXTRACT_UTC` が select と where の両方にあると SuiteQL が 400 で断る。2026-11-30 に取引の派生表で実物確認。比べる時点は同じ)。
-  表が 1 つだけの文で別名なしに書かれた列 (Id のほかに条件が付いた書き込みの前の確認) は、先に `別名.列` にしてから読み替える
-- 本体が時差に使う `NUMTODSINTERVAL(n, '単位')` は SuiteQL に無い (実物で 400) ので、日数の数 `((n) / 1440)` などにして足す
+- 日時の列: select・部分一致・集計・結合では `別名.列` を `SYS_EXTRACT_UTC(別名.列)` にする。SuiteQL の日時は連携用のユーザーの時刻帯で読み書きされるので、UTC に直してから扱う (時差を数で持たない)。
+  値との比較・In・空の判定 (`is null`)・並び (order by) は列をそのまま (`SuiteQlBuilder.ComparableExpression`) にし、比べる値を `FROM_TZ(TO_TIMESTAMP('UTC の日時', 書式), 'UTC')` にする
+  (同じ列の `SYS_EXTRACT_UTC` が select と where の両方にあると SuiteQL が 400 で断る。2026-11-30 に取引の派生表で実物確認。比べる時点・空かどうか・時点の順は同じ)
+- 集計の区切りの時差 (`UtcOffsetMinutes`) は日数の数 `((n) / 1440)` にして足す (`NUMTODSINTERVAL` は SuiteQL に無い。実物で 400)
 - 符号: SuiteQL の値が REST と逆になると実物で確かめた列は `(- 別名.列)` にして読む (select・条件・並び・集計で同じ式 = 一覧・詳細・集計で値が揃う)。
   明細の表は `_reversedLineColumns` (受注・請求書・見積・商談の quantity / amount / grossamt / tax1amt)、ヘッダは `_reversedHeaderColumns` (仕入請求・クレジットメモの total / taxtotal)。
   発注のヘッダの合計は取引によって同じものと逆のものがあり、決まりが分からないのでそのまま返す
-- 集計の並び: 集計の項目 (count / sum / avg / min / max) での並びは select の項目の番号にする (SuiteQL は集計の項目の別名・式での並びを受け付けない。グループの項目の別名は受け付ける)
+- 集計の並び: 本体が段 (`DbAggregateOrder` の派生) に分けて渡すので、順に select の項目の番号で並べる
+  (SuiteQL は集計の項目の別名・式での並びを受け付けない。グループの項目の別名は受け付ける)。
+  軸が空か (`DbGroupEmptyLastOrder`) = `z{i}` (`case when 軸 is null then 1 else 0 end`)・候補の順 (`DbGroupListOrder`) = `r{i}` (`case when 軸 = 値 then 位置 ... else 候補の数 end`。値は軸の列の型で来るので、数の列は数・文字の列は '文字' で書く。項目と group by に 2 度出るので ? にしない)・
+  軸の値 (`DbGroupValueOrder`) = `g{i}`・集計した値 (`DbMeasureOrder`) = `m{i}`。軸の表示名は本体が `Measures` の後ろに足す Min なので、ほかの集計の値と同じ `m{i}`
+- 結合: 本体が数と文字の結合と判定したもの (`DbJoin.CompareAsText`) は両辺を `CAST(... AS VARCHAR(255))` にして比べる (メタ情報の型では判定しない)
 - 明細の表 (`<取引>_<明細の列>`。下記): from / join の表を
   `(select tl.<使う列>, ... from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>` に置き換える
   (`tl.*` の派生表は実物で外から集計すると 400 / 500 になる)。
@@ -193,7 +201,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   足した行は `line` を持たないので次の保存でまた新しい行になる。防げない理由: 行の同一性は NetSuite が付ける `line` だけで、それまでは「前に足した行の再送」と「同じ内容の行をもう 1 つ足した」を見分けられない
   (同じ値の今の行を探して省く推定は、利用者が同じ品目・数量の行を本当に 2 つ足したときに行を落とす)。行に識別子を持たせるには NetSuite 側に行の項目を足す必要がある
 
-本体が組む SQL の形が変わるとここが壊れる。`Test/NetSuiteDbAccessorTest` は本体の `ModuleDataIO` を実際に通しているので、本体のパッケージを上げたらこのテストで確かめる。
+本体が渡す部品の形が変わるとここが壊れる。`Test/NetSuiteConnectorTest` は本体の `ModuleDataIO` を実際に通しているので、本体のパッケージを上げたらこのテストで確かめる。
 
 ### 取引の添付ファイル (files)
 
@@ -205,7 +213,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 | 作成 (INSERT の値) | レコードを POST してから、`base64` の要素を 1 つずつ `POST document/v1/file/` (multipart: `attributes` = `{"isLink":false,"fileName","folder":{"id"}}` + `data`。204 の `x-ns-link` の末尾がファイルの ID) → `POST record/v1/{type}/{id}/!attach/file/{fileId}`。`deleted` の要素は見ない |
 | 更新 (UPDATE の値) | 本文を PATCH (変わった項目が無ければ送らないが、レコードがあることを確かめる) → 足す (作成と同じ) → 外す (`!detach`)。外すのは、保存の直前に保存検索で読んだ「そのレコードのファイル」に ID が一致するものだけ |
 | 削除 | 何もしない (File Cabinet のファイルは残る) |
-| ダウンロード | `NetSuiteDbAccessor.GetAttachmentAsync(io, designData, module, id, field, fileId)`: 型の名前・DbColumn が添付の列・Id の DbColumn が `id`・保存検索の設定を確かめ、`io.GetListAsync` (Id の一致・SelectFields はそのフィールド = 本体の行と項目の権限が効く) で読んだ値にその fileId があるときだけ `GET document/v1/file/{id}/content`。どこで失敗しても null |
+| ダウンロード | `NetSuiteAttachments.GetAttachmentAsync(db, io, designData, module, id, field, fileId)`: db のコネクターが `NetSuiteConnector`・型の名前・DbColumn が添付の列・Id の DbColumn が `id`・保存検索の設定を確かめ、`io.GetListAsync` (Id の一致・SelectFields はそのフィールド = 本体の行と項目の権限が効く) で読んだ値にその fileId があるときだけ `GET document/v1/file/{id}/content`。どこで失敗しても null |
 
 - 列は取引の対応表にあるレコードだけ (明細の表・取引でないレコードには無い)。メタ情報のファイルには書かず、ファイルを読むときに足す (`AddAttachmentsField`。同じ名前の項目があれば足さない)。`RawDbTypeName` は `netsuite_files`、.NET の型は string
 - 本体は値が null の項目を読んだデータに入れない (ファイルの無い取引の `Fields` には添付のキーが無い)
@@ -214,7 +222,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   multipart の data のファイル名は `"`・`\`・制御文字を `_` にした名前 (本当の名前は attributes の `fileName`)。足すファイルがあるのに `AttachmentFolderId` が無ければ、何も書く前にエラー
 - 413 (10 MB 超) は `InvalidRequest` で「10 MB」と言う。`x-ns-link` が無ければ `WriteResultUnknown`
 - 途中の失敗: 書き込みはやり直さず、登録したファイルも消さない。NetSuiteException 以外の例外 (取り消しを含む) も結果不明 (`WriteResultUnknown`) として同じエラーに包む。`NetSuiteException.RecordId` (取引の ID)・`UnattachedFileIds` (登録したが添付していない / 添付できたか分からないファイル)・メッセージに添付できたファイル・送っていない数。
-  一括の追加ではそのレコードも `CreatedIds` に入れる (1 件目でも、続きがあれば一括の追加のエラーにして送っていない件数を言う)。Example の `ExceptionHandlerUtils` が「開き直して確かめ、足りない分だけ足し直す」の文言にする
+  Example の `ExceptionHandlerUtils` が「開き直して確かめ、足りない分だけ足し直す」の文言にする
 - 保存検索の行: 親の列が無い行はエラー (列の名前の設定の誤りを 0 件にしない)・ファイルの ID の無い行は飛ばす・同じ (親, ファイル) は 1 つに。列は大文字小文字を区別せずに探す。値が `{id, refName}` なら名前・種類は refName、ID は id。
   失敗・`items` が無い・続きありで 0 行・1000 ページ超はエラー (0 件にしない)
 
@@ -233,7 +241,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 ### 接続 (NetSuiteConnection)
 
-- 長生きのオブジェクト (トークン・同時実行の枠を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`NetSuiteDbAccessor` は要求ごとに作ってよい
+- 長生きのオブジェクト (トークン・同時実行の枠を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`NetSuiteConnector` (と包む `ConnectorDbAccessor`) は要求ごとに作ってよい
 - 定義は持たない。実行時の定義はメタ情報のファイル (下記) から読み、NetSuite に取りに行くのはメタ情報の更新 (`FetchRecordDefinitionsAsync`) のときだけ
 
 ### メタ情報のファイル (NetSuiteMetadataFile)
@@ -263,21 +271,22 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   補償 (失敗したら作ったレコードを消す・値を戻す) はしない (補償自体が失敗しうる・消したレコードは同じ ID で戻せない)
 - **メタ情報はファイルに一本化し、`Records` (扱うレコードの指定) は無くした** (ユーザー指示 2026-11-13)。メタ情報の更新でアカウントのレコードを全部取り込む (遅くてよい)。
   対応表に無い取引は SuiteQL で読めないので出さない
-- **`DataSourceType` は `Oracle` と書かせる。** 本体の enum に NetSuite を足さない (本体は NetSuite を知らないまま = IDbAccessor の差し替えだけで成り立つ形を保つ)
+- **`DataSourceType` は `Oracle` と書かせる。** 本体の enum に NetSuite を足さない (本体のコネクターの経路は種別を見ないので、値は何でも動く。設定例を 1 つに揃えるために決めている)。日時の列の SaveAsUtc の既定オンは種別に頼らない (表の定義の `IsUtcInstant`。RawDbTypeName は `DATETIME`)。種別を見るのはデザイナの SQL 向けの機能 (DDL・AI の SQL・QueryField の型・SQL の実行) だけで、コネクターのデータソースでは使わない
 - **モジュールの Id は常に internal ID。** 外部 ID を鍵にした Upsert は提供しない
-- **集計は DB のモジュールと同じに動かす** (本体の `AggregateAsync` の SQL を読み替える)
-- **OptimisticLockingField は対象外。** REST に条件つきの更新が無い。Id 以外の条件が付いた更新・削除は、先に読んで確かめるだけ (確かめてから書くまでの間は防げない)
+- **集計は DB のモジュールと同じに動かす** (本体の集計の部品 `DbAggregateQuery` を SuiteQL にする)
+- **OptimisticLockingField は対象外。** REST に条件つきの更新が無い。コネクターに来る削除は Id だけ、更新に付く条件は版と「削除済みでない」だけで、条件があれば先に読んで確かめるだけ (確かめてから書くまでの間は防げない)。
+  データの書き込み条件 (DataWriteCondition) は本体が保存の前にレコードを読んで確かめる (同じく、確かめてから書くまでの間は防げない)
 - **デザイナも Web アプリもメタ情報をファイルから読む** (ユーザー指示 2026-11-13)。プロジェクトのサーバー専用ファイル `ServerFiles/netsuite.<データソース名>.metadata.json` (`NetSuiteMetadataFile`)。
   NetSuite に取りに行くのは Tools > NetSuite のメタ情報を更新 のときだけ。ファイルが無ければ表は 0 件 (自動では取りに行かない)。
   狙いは「プロジェクトを開くたびの重い取得を無くす」「オフライン・鍵なしでもデザインできる」「実行時に定義を取りに行かない」。headless の CLI も同じファイルを読む (更新の CLI は無い)。
   Web アプリはデザインと一緒に配られたファイルを読む (メタ情報を変えたらデザインを配り直す)
-- **必須の項目も、列の定義は null 可で見せる。** NOT NULL にすると本体 (`DbDataConverter`) が空の値を型の既定値 (0・0001-01-01・false) に置き換えて書いてしまう。必須は NetSuite が保存時に確かめる
+- **列の定義の IsNullable はメタ情報の必須 (required) のまま返す** (2026-12-01。id は常に null 可)。本体はコネクターの列の空の値を型の既定値に置き換えない (null のまま来る) ので、正直に返してよい。デザイナが必須を提案する。最後に必須を確かめるのは NetSuite の保存
 - **Starter (ホストのテンプレート) には組み込まない。** 特定の外部サービス向けなので、使うアプリが 2 行足す
 - **取引のレコード: 利用者が書く表名は常に REST のレコード名。** SuiteQL の `transaction` 表・種別の条件との違いはコネクターが吸収する
 - **明細 (サブリスト) は親の列として見せる。** 本体の列モードの一覧 (`ListFieldDesign.DbColumn` = 明細の列) で親のモジュールの中に並べ、行の JSON と REST の明細の本文の変換はコネクターがする。
   明細をまたぐ検索・集計は、読み取り専用の明細の表 `<取引>_<明細の列>` (`salesorder_item`。SuiteQL の `transactionline` を読む) を別に見せて行う。
   書き込みは親の明細の列だけ (明細の表に書くとエラー)。取引でないレコードの明細には表を作らない (SuiteQL で読む表が無い)
-- **明細の表は `SuiteQlTranslator._lineSublists` に載せた取引の `item` だけ** (2026-11-20。レビュー指摘 2)。`transactionline` は明細の種類で行を分けずに読むので、
+- **明細の表は `SuiteQl._lineSublists` に載せた取引の `item` だけ** (2026-11-20。レビュー指摘 2)。`transactionline` は明細の種類で行を分けずに読むので、
   明細の種類が 1 つに決まる取引だけにした。品目と経費の両方を持つ取引 (発注・仕入請求など)・仕訳・ほかの明細は表にしない (親の明細の列としては読み書きできる)。
   前の版が書いた余計な明細の表はファイルから読まない (`NetSuiteMetadataFile.Parse`)
 - **明細の同時編集** (2026-11-20。レビュー指摘 1): 読んだ行に、読んだときの `line` の並びを `_readLines` として入れる (本体は結び付けていないキーを保存まで残す)。
@@ -290,16 +299,17 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - **読み取り専用の項目はメタデータの `readOnly: true` で見分け、ファイルに `ReadOnly: true` で持つ** (2026-11-20)。作成では送らない・更新の対象に入っていたら送る前にエラー (Pleasanter と同じ。
   作成で送らないのは、レコードのコピーが作成日時などを写しても保存できるようにするため)。明細の行の項目は、足した行でも今ある行でも送らない (エラーにしない)。明細は行ごと全部の値が送られてくるので、
   触ったのか、ほかの人・NetSuite の再計算で変わったのかを見分けられない (変わっていた値をエラーにすると、触っていない利用者の保存が通らなくなる)
-- **一括の追加の途中失敗は `NetSuiteException.CreatedIds` に作成済みの internal ID を入れる** (2026-11-20。レビュー指摘 3)。メッセージにも作成済み・失敗した 1 件 (結果不明ならそう書く)・送っていない件数。
-  Example の `ExceptionHandlerUtils` が本番で Kind ごとの日本語の定型文 + 作成済みの ID + リクエスト Id にする。書き込みへの 503 は `ServiceUnavailable` のままにし、Example の文言で「保存されていないことを確かめてから」と書く
+- **保存の途中失敗** (レビュー指摘 3): 本体はコネクターのデータソースを一括の追加にせず 1 件ずつ足す。保存が途中で失敗したら、本体が NetSuite に書き込み済みのレコード (`ChangedRecord`: モジュール・Id・種類) を
+  保存の結果の `ModuleSubmitResult.UnrevertedRecords` に載せる (クライアントには送らない)。Example の `ExceptionHandlerUtils` が利用者向けの文言に「次のレコードは NetSuite に書き込み済みです (取り消されません): …」を書き添え、
+  本番では NetSuite の失敗を Kind ごとの日本語の定型文 + リクエスト Id にする。書き込みへの 503 は `ServiceUnavailable` のままにし、Example の文言で「保存されていないことを確かめてから」と書く
   (処理が始まっていないと言い切れる資料が無い)
 - **アプリのログインに NetSuite のアカウントを使うのは、コネクターの `NetSuiteLoginProvider` (`.Server`。2026-11-30 オーナー指示で汎用 OIDC から切り替え)。**
   Extras の Entra / Google と同じ外部ログインの口 (`IExternalLoginProvider`) の NetSuite 版で、コントローラーは持たない。ホストは対応表 (ExternalLoginTable) に 1 行と設定 `NetSuiteLogin` (ClientId / ClientSecret / ServiceUrl)。
   `.Server` はこのために Extras.Server に依存する。本人は ID トークンの `sub` (実物で「ロールの ID;従業員の internal ID」) の従業員の internal ID = ユーザー名。
   メールは突き合わせに使わない (実物は `email_verified` が false。汎用 OIDC は未検証のメールを断る)。同じ人が別のロールで入っても同じユーザー。
-  方式 1 = ユーザーモジュールは DB のまま、従業員の internal ID を契約の `ExternalLoginName` の列と突き合わせる。方式 2 = ユーザーモジュールを NetSuite の `employee` にする (`ExternalLoginName` = Id、`LoginName` = メール。パスワード・有効フラグ・セッションの印なし。
-  セッションの印は Extras が Id の列の型を DB に直接つないで調べるので使えない)。方式 2 はホストが `LoginAccountStore` に `NetSuiteDbAccessor` で包んだものを渡す必要がある。
-  Example は `DataService.ModuleDbAccess` (包んだもの) を `ModuleDataIO`・`LoginAccountStore`・`PasswordLogin`・Extras の機能に渡し、一時ファイル・`ClearAsync`・Dispose は具象の `DbAccess` のまま (2026-11-20。Extras の変更は要らなかった)
+  方式 1 = ユーザーモジュールは DB のまま、従業員の internal ID を契約の `ExternalLoginName` の列と突き合わせる。方式 2 = ユーザーモジュールを NetSuite の `employee` にする (`ExternalLoginName` = Id、`LoginName` = メール。パスワード・有効フラグなし)。
+  セッションの失効は使えない (Extras の `LoginAccountStore` はコネクターのデータソースでは行の読み出しだけに対応し、契約に DbColumnSessionStamp があると例外)。方式 2 はホストが `LoginAccountStore` に `ConnectorDbAccessor` (NetSuiteConnector を渡したもの) で包んだものを渡す必要がある。
+  Example は `DataService.ModuleDbAccess` (包んだもの) を `ModuleDataIO`・`LoginAccountStore`・`PasswordLogin`・Extras の機能に渡し、一時ファイル・`ClearAsync`・Dispose は具象の `DbAccess` のまま (2026-11-20。このときは Extras を変えなかったが、その後 Extras の `LoginAccountStore` をコネクターのデータソースに対応させた (行の読み出しだけ・書き込みとセッションの失効は理由つきの例外))
 
 - **取引の添付ファイル (2026-11-20 オーナー方針)**: 標準の REST だけ。外すは `!detach` だけで、File Cabinet のファイルを消さない・差し替えない。親の削除でもファイルに何もしない。
   一覧は利用者が NetSuite に作った保存検索を最後のページまで実行してサーバーで絞る (一覧の 1 ページで 1 回・キャッシュなし)。保存検索が無ければ足すだけ。
@@ -328,12 +338,12 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - REST の形 (参照は `{id, refName}`・日時は `Z` つきで秒は無い・日付は `yyyy-MM-dd`)、メタデータの明細はその場の形で `line` を持つ・選択は `{id (enum), refName}`・複数選択は `{items: [...]}`
 - 取引の種別の値 (確かめた種別について)
 
-前提と違っていて直したもの (上の「SQL の読み替え」に書いた): 日時の時刻帯・`NUMTODSINTERVAL`・明細とヘッダの符号・`select *` / `tl.*` の派生表・ヘッダの部門と場所・集計の項目での並び。
+前提と違っていて直したもの (上の「SuiteQL への読み替え」に書いた): 日時の時刻帯・`NUMTODSINTERVAL`・明細とヘッダの符号・`select *` / `tl.*` の派生表・ヘッダの部門と場所・集計の項目での並び。
 直した後、既存の受注で「詳細 (親の明細の列) = 一覧 (明細の表) = 集計」の数量・金額・税の一致、ヘッダの子会社・場所・部門・合計・税と REST の一致、日時が REST と同じ時点で読めること・日時の条件の境界を確かめた。
 
 分かったが対応していないもの:
 - **REST の項目名の小文字 = SuiteQL の列名、が成り立たない項目が多い** (取引のヘッダ・顧客・従業員など)。その項目をモジュールに置くと一覧が 400 / 500 になり、NetSuite はどの列かを言わないことがある。
-  → 読み出しの文が 400 / 500 で断られたときだけ、その文が使う列を 1 つずつ読んで、無い列を名指しするエラー (`NotSupported`) にする (`NetSuiteDbAccessor.FindUnknownColumnsAsync`)。
+  → 読み出しの文が 400 / 500 で断られたときだけ、その文が使う列を 1 つずつ読んで、無い列を名指しするエラー (`NotSupported`) にする (`NetSuiteConnector.FindUnknownColumnsAsync`)。
   メタ情報の更新のときに全部の列を調べることはしない (要求の数と時間が大きく増える。無い列を含む文は 500 になり再試行で遅い)
 - **ワークフローでロックされた取引は REST の GET が 400 になる** (expand の有無・fields の指定によらない)。
   → 明細の列を読むときに GET が 400 なら、明細の行を SuiteQL の `transactionline` から読んで REST と同じ形にする (`ReadLinesBySuiteQlAsync`。明細の表にしている明細だけ。値の読み替えは明細の表と同じ・参照の表示名は `BUILTIN.DF`)。
@@ -366,7 +376,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   明細とサブレコードの形 `section_1545141947.html`・選択と参照の形 `section_1545142037.html`・複数選択の形 `section_1545142093.html`・列挙の値の形 `section_1545142146.html`
 - SuiteQL の結果の形 (null の省略・値が文字列・キーの大文字小文字) と、`TO_CHAR` した日時の時刻帯 (UTC として扱っている)
 - REST の項目名の小文字 = SuiteQL の列名、が成り立つ範囲
-- 集計で本体が書く Oracle の式 (`TRUNC` / `ADD_MONTHS` / `NUMTODSINTERVAL`・派生表) を SuiteQL が受け付けるか
+- 集計で書く式 (`TRUNC` / `ADD_MONTHS`・派生表) を SuiteQL が受け付けるか
 - 書き込みへの 5xx のうち、実行されていないと言えるもの (いまは 503 だけをそう扱っている)
 
 明細と取引のレコードは、モック (NetSuite.Mock) を相手にしか確かめていない。実アカウントで裏が取れていないもの:
@@ -410,8 +420,8 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - 6 (メタ情報の更新): 対応済み。書く前に解釈し直して確かめる・置き換えは core の `WriteProjectServerFile` (書き終えてから置き換える)・同じファイルへの更新はプロセスの中で順に・読む側は中身 (配られたデザインは App.zip) の変化で読み直す
 - 1 (明細の削除の推定): 対応済み (2026-11-20)。「決めてあること」の明細の同時編集。受入試験の 3 つ (A の数量変更と B の新規行が残る・B が消した行を A が変えても戻らない (Conflict)・明示した削除は指定の行だけ) をモックで確かめた (`MockSublistTest`)
 - 2 (明細の表が同じ行の集まりになる): 対応済み (2026-11-20)。明細の表を、明細の種類が 1 つに決まる取引の `item` だけにした。Sandbox での照合 (REST の件数・金額と表の一覧・合計) は未実施
-- 3 (部分成功と結果不明): 対応済み (2026-11-20)。`CreatedIds`・メッセージに作成済み / 失敗 / 未送信・Example の本番の定型文。
+- 3 (部分成功と結果不明): 対応済み。書き込み済みのレコードは本体が保存の結果 (`UnrevertedRecords`) に載せ、Example が文言に書き添える・Example の本番の定型文。
   503 は ServiceUnavailable のまま (文言で照合を求める)。受入試験の Production 設定の Example での実行は未実施 (Selenium は開発設定)
 - 4 (方式 2 の結線): 対応済み (2026-11-20)。Selenium の方式 2 の `[Ignore]` を外して成功
-- 5 (Id 以外の条件): 文書で対応 (2026-11-20。Docs/NetSuite.md の保存・SpecDocs のやってはいけないこと)。挙動は従来どおり (先に読んで確かめてから Id で書く。`NetSuiteDbAccessorTest` の楽観ロックつきの更新のテスト)。
+- 5 (Id 以外の条件): 文書で対応 (2026-11-20。Docs/NetSuite.md の保存・SpecDocs のやってはいけないこと)。挙動は従来どおり (先に読んで確かめてから Id で書く。`NetSuiteConnectorTest` の楽観ロックつきの更新のテスト)。
   承認と編集を並行したときの順序の確認は Sandbox 待ち

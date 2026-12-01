@@ -3,6 +3,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -137,7 +138,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, name));
             Assert.That(ex!.Message, Does.Contain($"'{name}' is not in the NetSuite metadata"));
-            ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync(TestConnections.DataSourceName, $"select \"{name}\".\"item\" as \"a\" from \"{name}\"", new()));
+            var query = new DbSelectQuery { Source = new DbRowSource { Table = name }, Columns = { new DbColumnRef { Name = "item" } } };
+            ex = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(query));
             Assert.That(ex!.Message, Does.Contain("is not in the NetSuite metadata"));
         }
 
@@ -184,9 +186,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             //明細の表は transactionline の派生表、親の受注は transaction の派生表。明細の列の読み出し (レコードの GET) は出ない
             var q = SuiteQlQueries.Single();
-            Assert.That(q, Does.Contain("from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = 'SalesOrd' and tl.mainline = 'F' and tl.taxline = 'F') salesorder_item"));
-            Assert.That(q, Does.Contain("from transaction nsh where nsh.type = 'SalesOrd') salesorder_0 "));
-            Assert.That(q, Does.EndWith("order by salesorder_item.uniquekey desc"));
+            Assert.That(q, Does.Contain("from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = 'SalesOrd' and tl.mainline = 'F' and tl.taxline = 'F') a0 "));
+            Assert.That(q, Does.Contain("from transaction nsh where nsh.type = 'SalesOrd') a1 on a0.transaction=a1.id"));
+            Assert.That(q, Does.EndWith("order by a0.uniquekey desc"));
             Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Get && e.Path.StartsWith("/services/rest/record/v1/salesorder/")), Is.Empty);
         }
 
@@ -231,7 +233,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 .OrderBy(e => MockHarness.Rows("item").Single(r => r.Id() == e.Line.Item).Text("itemId"), StringComparer.Ordinal).ThenBy(e => e.Key).ToList();
             Assert.That(page.TotalCount, Is.EqualTo(expected.Count));
             Assert.That(pages.Select(Id), Is.EqualTo(expected.Select(e => e.Key.ToString())));
-            Assert.That(SuiteQlQueries.Where(e => e.Contains(" order by ")), Has.All.EndWith(", salesorder_item.uniquekey"));
+            Assert.That(SuiteQlQueries.Where(e => e.Contains(" order by ")), Has.All.EndWith(", a0.uniquekey"));
         }
 
         [Test]
@@ -388,17 +390,24 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(Lines(await ListAsync()), Is.EqualTo(InitialLines()));
         }
 
-        [TestCase("update \"salesorder_item\" set \"quantity\"=:p0 where \"uniquekey\"=:pid0", TestName = "更新")]
-        [TestCase("delete from \"salesorder_item\" where \"uniquekey\"=:pid0", TestName = "削除")]
-        [TestCase("BEGIN INSERT INTO \"salesorder_item\"(\"quantity\") VALUES (:p0) RETURNING \"uniquekey\" INTO :returning_id; END;", TestName = "作成")]
-        public void 本体が組む書き込みのSQLも読み取り専用のエラー(string sql)
+        IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
+
+        [TestCase("update", TestName = "更新")]
+        [TestCase("delete", TestName = "削除")]
+        [TestCase("insert", TestName = "作成")]
+        public void コネクターへの書き込みも読み取り専用のエラー(string kind)
         {
-            var args = new Dictionary<string, object?> { [":p0"] = 1m, [":pid0"] = "1", [":returning_id"] = null };
-            var ex = sql.StartsWith("BEGIN")
-                ? Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.InsertAsync(TestConnections.DataSourceName, sql, args))
-                : Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, sql, args));
+            var values = new List<DbColumnValue> { new() { ColumnName = "quantity", Value = 1m } };
+            var key = new List<DbColumnValue> { new() { ColumnName = "uniquekey", Value = "1" } };
+            var ex = kind switch
+            {
+                "update" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new DbUpdateCommand { Table = "salesorder_item", Values = values, Key = key })),
+                "delete" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.DeleteAsync(new DbDeleteCommand { Table = "salesorder_item", Key = key })),
+                _ => Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new DbInsertCommand { Table = "salesorder_item", Values = values, IdColumnNames = { "uniquekey" } })),
+            };
             Assert.That(ex!.Message, Does.Contain("read-only"));
             Assert.That(ex.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));
+            Assert.That(_h.Recorder.Requests.Where(e => e.Method != HttpMethod.Get && !e.Path.EndsWith("/token")), Is.Empty);
         }
 
         // ---------------------------------------------------------------- メタ情報のファイル

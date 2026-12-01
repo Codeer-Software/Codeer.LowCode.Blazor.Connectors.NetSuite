@@ -257,10 +257,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
-        public async Task ROWNUMで並べたあとの上位だけ()
+        public async Task ROW_NUMBERで並べたあとの上位だけ()
+        {
+            using var response = await SuiteQlAsync("select c.id from (select x.id from (select id, ROW_NUMBER() OVER (ORDER BY creditlimit desc) as rn from customer) x where x.rn <= 3) c order by c.id");
+            Assert.That((await BodyAsync(response))["items"]!.AsArray().Select(e => e!["id"]!.GetValue<string>()), Is.EqualTo(new[] { "6", "8", "17" }));
+        }
+
+        [Test]
+        public async Task 派生表の中のorder_byは実物と同じく400()
         {
             using var response = await SuiteQlAsync("select c.id from (select * from (select id, creditlimit from customer order by creditlimit desc) where ROWNUM <= 3) c order by c.id");
-            Assert.That((await BodyAsync(response))["items"]!.AsArray().Select(e => e!["id"]!.GetValue<string>()), Is.EqualTo(new[] { "6", "8", "17" }));
+            await AssertNetSuiteErrorAsync(response, HttpStatusCode.BadRequest, "ORDER BY in a subquery");
         }
 
         // ---------------------------------------------------------------- メタデータ・レコード

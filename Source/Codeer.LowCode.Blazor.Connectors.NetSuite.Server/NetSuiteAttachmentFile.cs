@@ -1,6 +1,6 @@
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 {
-    /// <summary>レコードに添付したファイル 1 つ (<see cref="NetSuiteDbAccessor.GetAttachmentAsync"/> の結果)。</summary>
+    /// <summary>レコードに添付したファイル 1 つ (<see cref="NetSuiteAttachments.GetAttachmentAsync"/> の結果)。</summary>
     public sealed class NetSuiteAttachmentFile
     {
         internal NetSuiteAttachmentFile(string fileName, byte[] content)

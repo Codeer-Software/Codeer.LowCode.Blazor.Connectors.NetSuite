@@ -2,6 +2,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -13,7 +14,7 @@ using System.Text.Json.Nodes;
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 {
     /// <summary>本体の ModuleDataIO を通して、NetSuite への要求と戻りを確かめる。</summary>
-    public class NetSuiteDbAccessorTest
+    public class NetSuiteConnectorTest
     {
         NetSuiteHarness _h = null!;
 
@@ -24,10 +25,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void TearDown() => _h.Dispose();
 
         const string CustomerSelect =
-            "select customer.id as customer_id, customer.companyname as customer_companyname, customer.isinactive as customer_isinactive," +
-            " customer.creditlimit as customer_creditlimit, TO_CHAR(customer.startdate, 'YYYY-MM-DD') as customer_startdate," +
-            " TO_CHAR(SYS_EXTRACT_UTC(customer.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as customer_lastmodifieddate, subsidiary_0.name as subsidiary_0_name," +
-            " customer.subsidiary as customer_subsidiary from customer left join subsidiary subsidiary_0 on customer.subsidiary = subsidiary_0.id";
+            "select a0.id as c0, a0.companyname as c1, a0.isinactive as c2," +
+            " a0.creditlimit as c3, TO_CHAR(a0.startdate, 'YYYY-MM-DD') as c4," +
+            " TO_CHAR(SYS_EXTRACT_UTC(a0.lastmodifieddate), 'YYYY-MM-DD HH24:MI:SS') as c5, a1.name as c6," +
+            " a0.subsidiary as c7 from customer a0 left join subsidiary a1 on a0.subsidiary=a1.id";
 
         // ---------------------------------------------------------------- 一覧
 
@@ -46,21 +47,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             _h.RespondRows(_rowsForPage(), count: 123);
             var result = await _h.IO.GetListAsync(condition, 2);
 
-            const string where = " where (customer.companyname like ? escape '\\') and (customer.isinactive = 'F') and (customer.creditlimit >= 10)" +
-                " and (customer.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD'))";
+            const string where = " where (a0.companyname like ? escape '\\') and (a0.isinactive = 'F') and (a0.creditlimit >= 10)" +
+                " and (a0.startdate < TO_DATE('2026-01-02', 'YYYY-MM-DD'))";
             var calls = _h.Fake.SuiteQlCalls;
             Assert.That(calls, Has.Count.EqualTo(2));
 
-            //件数
-            Assert.That(calls[0].Q, Is.EqualTo("select count(*) as nsx0 from customer left join subsidiary subsidiary_0 on customer.subsidiary = subsidiary_0.id" + where));
-            Assert.That(calls[0].Params, Is.EqualTo(new[] { "%ab\\%c%" }));
-
             //一覧
-            Assert.That(calls[1].Limit, Is.EqualTo(50));
-            Assert.That(calls[1].Offset, Is.EqualTo(100));
-            Assert.That(calls[1].Q, Is.EqualTo(CustomerSelect + where + " order by customer.companyname desc, customer.id"));
+            Assert.That(calls[0].Limit, Is.EqualTo(50));
+            Assert.That(calls[0].Offset, Is.EqualTo(100));
+            Assert.That(calls[0].Q, Is.EqualTo(CustomerSelect + where + " order by a0.companyname desc, a0.id"));
+            Assert.That(calls[0].Params, Is.EqualTo(new[] { "%ab\\%c%" }));
+            var request = _h.Fake.Requests.Where(e => e.IsSuiteQl).First();
+
+            //件数 (同じ読み出しの中で count の文を送る)
+            Assert.That(calls[1].Q, Is.EqualTo("select count(*) as cnt from customer a0 left join subsidiary a1 on a0.subsidiary=a1.id" + where));
             Assert.That(calls[1].Params, Is.EqualTo(new[] { "%ab\\%c%" }));
-            var request = _h.Fake.Requests.Where(e => e.IsSuiteQl).Last();
             Assert.That(request.Url, Is.EqualTo(FakeNetSuite.RestUrl + "/query/v1/suiteql?limit=50&offset=100"));
 
             Assert.That(result.TotalCount, Is.EqualTo(123));
@@ -96,11 +97,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var rows = Enumerable.Range(0, 100).Select(i => NetSuiteHarness.CustomerRow(1000 + i, "x")).ToList();
             rows.Add(new()
             {
-                ["customer_id"] = "1", ["customer_companyname"] = "Acme", ["customer_isinactive"] = "F", ["customer_creditlimit"] = "1234.5",
-                ["customer_startdate"] = "2026-01-01", ["customer_lastmodifieddate"] = "2026-03-04 05:06:07",
-                ["subsidiary_0_name"] = "Japan", ["customer_subsidiary"] = "3",
+                ["c0"] = "1", ["c1"] = "Acme", ["c2"] = "F", ["c3"] = "1234.5",
+                ["c4"] = "2026-01-01", ["c5"] = "2026-03-04 05:06:07",
+                ["c6"] = "Japan", ["c7"] = "3",
             });
-            rows.Add(new() { ["customer_id"] = "2", ["customer_companyname"] = "Beta", ["customer_isinactive"] = "T" });
+            rows.Add(new() { ["c0"] = "2", ["c1"] = "Beta", ["c2"] = "T" });
             return rows;
         }
 
@@ -113,11 +114,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var result = await _h.IO.GetListAsync(new SearchCondition("Customer"), 0);
 
             Assert.That(result.Items, Has.Count.EqualTo(2500));
-            Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.EqualTo(rows.Select(e => e["customer_id"])));
+            Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.EqualTo(rows.Select(e => e["c0"])));
             var listCalls = _h.Fake.SuiteQlCalls.Where(e => !e.Q.StartsWith("select count(*)")).ToList();
             Assert.That(listCalls.Select(e => (e.Limit, e.Offset)), Is.EqualTo(new[] { (1000, 0), (1000, 1000), (1000, 2000) }));
             //ページングが無いので id を足さない
-            Assert.That(listCalls[0].Q, Does.EndWith("order by customer.id desc"));
+            Assert.That(listCalls[0].Q, Does.EndWith("order by a0.id desc"));
         }
 
         [Test]
@@ -133,7 +134,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var listCalls = _h.Fake.SuiteQlCalls.Where(e => !e.Q.StartsWith("select count(*)")).ToList();
             Assert.That(listCalls, Has.Count.EqualTo(2));
-            Assert.That(listCalls[0].Q, Does.EndWith("order by customer.companyname, customer.id"));
+            Assert.That(listCalls[0].Q, Does.EndWith("order by a0.companyname, a0.id"));
         }
 
         [Test]
@@ -259,48 +260,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
         }
 
-        const string BulkInsert = "BEGIN\n  INSERT INTO \"customer\" (\"companyname\") VALUES (:p0_0);\n  INSERT INTO \"customer\" (\"companyname\") VALUES (:p1_0);\n  INSERT INTO \"customer\" (\"companyname\") VALUES (:p2_0);\nEND;";
-
-        static Dictionary<string, object?> BulkArgs() => new() { [":p0_0"] = "A", [":p1_0"] = "B", [":p2_0"] = "C" };
-
-        [Test]
-        public void 一括の追加が途中で失敗するとエラーに作成済みの件数とIDが入りKindは元のまま()
-        {
-            var count = 0;
-            _h.Fake.Override(e => e.IsRecordWrite, request =>
-            {
-                if (Interlocked.Increment(ref count) > 1) return FakeNetSuite.ErrorDetails(HttpStatusCode.BadRequest, ("Please enter a value for Subsidiary.", "USER_ERROR", "subsidiary"));
-                var response = new HttpResponseMessage(HttpStatusCode.NoContent);
-                response.Headers.Location = new Uri(FakeNetSuite.RestUrl + "/record/v1/customer/501");
-                return response;
-            }, times: 3);
-
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, BulkInsert, BulkArgs()));
-
-            Assert.That(ex!.Message, Does.Contain("1 of 3").And.Contain("501").And.Contain("Record 2 failed: NetSuite: Please enter a value for Subsidiary.")
-                .And.Contain("The remaining 1 records were not sent."));
-            Assert.That(ex.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
-            Assert.That((ex.ErrorCode, ex.ErrorPath), Is.EqualTo(("USER_ERROR", "subsidiary")));
-            //作成済みの internal ID は型で取れる (利用者への文言を組み立てる側が使う)
-            Assert.That(ex.CreatedIds, Is.EqualTo(new[] { "501" }));
-            Assert.That(ex.InnerException, Is.TypeOf<NetSuiteException>());
-            //3 件目は送らない
-            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(2));
-        }
-
-        [Test]
-        public void 一括の追加が1件目で失敗したら元の例外のまま()
-        {
-            _h.Fake.Override(e => e.IsRecordWrite, _ => FakeNetSuite.ErrorDetails(HttpStatusCode.BadRequest, ("Please enter a value for Subsidiary.", "USER_ERROR", "subsidiary")));
-
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, BulkInsert, BulkArgs()));
-
-            Assert.That(ex!.Message, Does.Not.Contain("of 3"));
-            Assert.That(ex.ErrorCode, Is.EqualTo("USER_ERROR"));
-            Assert.That(ex.CreatedIds, Is.Empty);
-            Assert.That(ex.InnerException, Is.Null);
-        }
-
         // ---------------------------------------------------------------- 更新・削除
 
         [Test]
@@ -366,21 +325,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 楽観ロックつきの更新は先に件数を確かめ0件ならPATCHしない()
         {
             //版の条件つきは 0 件、Id だけなら 1 件 (= 別の更新が入った)
-            _h.Fake.SuiteQl = call => new SuiteQlResult { Items = new() { new() { ["nsx0"] = call.Q.Contains("lastmodifieddate") ? "0" : "1" } } };
+            _h.Fake.SuiteQl = call => new SuiteQlResult { Items = new() { new() { ["cnt"] = call.Q.Contains("lastmodifieddate") ? "0" : "1" } } };
 
             var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "5", Update = new() { LockedUpdate() } } });
 
             Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
             var check = _h.Fake.SuiteQlCalls[0];
-            Assert.That(check.Q, Is.EqualTo("select count(*) as nsx0 from customer where customer.id = ? and customer.lastmodifieddate = FROM_TZ(TO_TIMESTAMP('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')"));
+            Assert.That(check.Q, Is.EqualTo("select count(*) as cnt from customer a0 where (a0.id = ?) and (a0.lastmodifieddate = FROM_TZ(TO_TIMESTAMP('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS'), 'UTC'))"));
             Assert.That(check.Params, Is.EqualTo(new[] { "5" }));
         }
 
         [Test]
         public async Task 楽観ロックつきの更新は件数が1ならPATCHする()
         {
-            _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = new() { new() { ["nsx0"] = "1" } } };
+            _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = new() { new() { ["cnt"] = "1" } } };
 
             var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "5", Update = new() { LockedUpdate() } } });
 
@@ -393,32 +352,76 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_h.Fake.ApiRequests.Where(e => !e.IsMetadata).Select(e => e.IsSuiteQl), Is.EqualTo(new[] { true, false }));
         }
 
-        // ---------------------------------------------------------------- 振り分け
+        // ---------------------------------------------------------------- コネクターを直接
+
+        IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
 
         [Test]
-        public async Task NetSuite以外のデータソースは包んだIDbAccessorに渡る()
+        public async Task 読んだときの版が空なら版の列が空であることを確かめる()
         {
-            var a = _h.Accessor;
-            Assert.That(a.GetDataSource("Main")!.DataSourceType, Is.EqualTo(DataSourceType.SQLite));
-            Assert.That((await a.QueryAsync("Main", "select 1", new()))[0]["inner"], Is.EqualTo("row"));
-            Assert.That(await a.ExecuteAsync("Main", "update x set a=1", new()), Is.EqualTo(7));
-            Assert.That(await a.InsertAsync("Main", "insert into x(a) values(1)", new()), Is.EqualTo("inner-id"));
-            Assert.Throws<NotSupportedException>(() => a.GetConnection("Main"));
-            Assert.That(a.GetTransaction("Main"), Is.Null);
-            Assert.That(a.ConvertFieldValueToDbValue("Main", "X", 1), Is.EqualTo("inner-converted"));
-            Assert.That(a.ConvertDbValueToFieldValue("Main", 1, typeof(int)), Is.EqualTo("inner-converted"));
-            Assert.That((await a.ExecuteSqlCommandAsync("Main", new DbSqlCommand { CommandText = "x" })).ReturnValue, Is.EqualTo(1));
-            Assert.That((await a.GetCustomTableDefinitionsAsync("Main"))!.Single().Name, Is.EqualTo("inner_table"));
-            Assert.That((await a.GetCustomTableDefinitionsAsync("Main", "t"))!.Name, Is.EqualTo("t"));
+            _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = new() { new() { ["cnt"] = "0" } } };
 
-            Assert.That(_h.Inner.DataSourceCalls, Is.EqualTo(new[]
+            var updated = await Connector.UpdateAsync(new DbUpdateCommand
             {
-                "GetDataSource:Main", "QueryAsync:Main", "ExecuteAsync:Main", "InsertAsync:Main", "GetConnection:Main", "GetTransaction:Main",
-                "ConvertFieldValueToDbValue:Main", "ConvertDbValueToFieldValue:Main", "ExecuteSqlCommandAsync:Main",
-                "GetCustomTableDefinitionsAsync:Main", "GetCustomTableDefinitionsAsync1:Main",
-            }));
-            Assert.That(_h.Fake.Requests, Is.Empty);
+                Table = "customer",
+                Values = { new DbColumnValue { ColumnName = "companyname", Value = "X" } },
+                Key = { new DbColumnValue { ColumnName = "id", Value = "5" } },
+                ExpectedVersion = new DbColumnValue { ColumnName = "lastmodifieddate", Value = null },
+            });
+
+            Assert.That(updated, Is.False);
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+            Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo("select count(*) as cnt from customer a0 where (a0.id = ?) and (a0.lastmodifieddate is null)"));
         }
+
+        [Test]
+        public void 件数の応答が空や数でなければ0件と読まずに例外()
+        {
+            foreach (var items in new[] { new List<Dictionary<string, string>>(), new() { new() { ["cnt"] = "x" } } })
+            {
+                _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = items };
+                Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new DbUpdateCommand
+                {
+                    Table = "customer",
+                    Values = { new DbColumnValue { ColumnName = "companyname", Value = "X" } },
+                    Key = { new DbColumnValue { ColumnName = "id", Value = "5" } },
+                    ExpectedVersion = new DbColumnValue { ColumnName = "lastmodifieddate", Value = null },
+                }));
+                Assert.That(_h.Fake.WriteRequests, Is.Empty);
+            }
+        }
+
+        [Test]
+        public async Task 件数つきの読み出しはcountの文で数える()
+        {
+            _h.RespondRows(Enumerable.Range(0, 30).Select(i => NetSuiteHarness.CustomerRow(i, $"c{i}")).ToList());
+            var query = CustomerQuery("id", "companyname");
+            query.Limit = 10;
+            query.IncludeTotalCount = true;
+
+            var result = await Connector.SelectAsync(query);
+
+            Assert.That(result.Rows.Select(e => (string?)e[0]), Is.EqualTo(Enumerable.Range(0, 10).Select(i => i.ToString())));
+            Assert.That(result.Rows.Select(e => (string?)e[1]), Is.EqualTo(Enumerable.Range(0, 10).Select(i => $"c{i}")));
+            Assert.That(result.TotalCount, Is.EqualTo(30));
+            Assert.That(_h.Fake.SuiteQlCalls.Select(e => e.Q), Is.EqualTo(new[]
+            {
+                "select a0.id as c0, a0.companyname as c1 from customer a0 order by a0.id",
+                "select count(*) as cnt from customer a0",
+            }));
+
+            _h.Fake.SuiteQlCalls.Clear();
+            query.IncludeTotalCount = false;
+            Assert.That((await Connector.SelectAsync(query)).TotalCount, Is.Null);
+            Assert.That(_h.Fake.SuiteQlCalls, Has.Count.EqualTo(1));
+        }
+
+        //customer の列を読む問い合わせ (結果の列の別名は c0, c1, ...)
+        static DbSelectQuery CustomerQuery(params string[] columns) => new()
+        {
+            Source = new DbRowSource { Table = "customer" },
+            Columns = columns.Select(e => new DbColumnRef { Name = e }).ToList(),
+        };
 
         [TestCase(HttpStatusCode.BadRequest)]
         [TestCase(HttpStatusCode.InternalServerError)]
@@ -427,8 +430,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //creditlimit を読む文だけ受け付けない (元の文と、列を 1 つずつ確かめる文の両方)
             _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains("creditlimit"), _ => FakeNetSuite.ErrorDetails(status, ("Invalid search query.", "INVALID_PARAMETER", "")), times: 100);
 
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync("NS",
-                "select \"customer\".\"id\" as \"i\", \"customer\".\"companyname\" as \"n\", \"customer\".\"creditlimit\" as \"c\" from \"customer\"", new()))!;
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(CustomerQuery("id", "companyname", "creditlimit")))!;
 
             Assert.That(e.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));
             Assert.That(e.Message, Does.Contain("'creditlimit' of record type 'customer'"));
@@ -436,43 +438,46 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(e.Message, Does.Contain("Invalid search query."));
             var requests = _h.Fake.Requests.Where(r => r.IsSuiteQl).Skip(1).ToList();
             Assert.That(requests.Select(r => r.Json!["q"]!.GetValue<string>()).OrderBy(q => q),
-                Is.EqualTo(new[] { "select nsc.companyname from customer nsc", "select nsc.creditlimit from customer nsc", "select nsc.id from customer nsc" }));
+                Is.EqualTo(new[] { "select nsc.companyname from customer nsc", "select nsc.creditlimit from customer nsc", "select nsc.creditlimit from customer nsc", "select nsc.id from customer nsc" }));
             Assert.That(requests.Select(r => r.Query("limit")), Is.All.EqualTo("1"));
         }
 
         [Test]
         public void SuiteQLが文を受け付けず列は全部読めるなら元のエラーのまま()
         {
-            _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains(" as i"), _ => FakeNetSuite.ErrorDetails(HttpStatusCode.BadRequest, ("Invalid search query.", "INVALID_PARAMETER", "")));
+            _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains(" as c0"), _ => FakeNetSuite.ErrorDetails(HttpStatusCode.BadRequest, ("Invalid search query.", "INVALID_PARAMETER", "")));
 
-            var e = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync("NS", "select \"customer\".\"id\" as \"i\" from \"customer\"", new()))!;
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(CustomerQuery("id")))!;
 
             Assert.That(e.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
             Assert.That(e.Message, Is.EqualTo("NetSuite: Invalid search query."));
         }
 
         [Test]
-        public async Task NetSuiteのデータソースは包んだIDbAccessorに渡らない()
+        public void SuiteQLが500でidだけの問い合わせも通らないなら無い列と言わず元のエラーのまま()
         {
-            var a = _h.Accessor;
-            _h.RespondRows(new() { NetSuiteHarness.CustomerRow(1, "A") });
-            await a.QueryAsync("NS", "select \"customer\".\"id\" as \"customer_id\" from \"customer\"", new());
-            Assert.That(a.GetTransaction("NS"), Is.Null);
-            Assert.That(a.ConvertFieldValueToDbValue("NS", "VARCHAR2", "v"), Is.EqualTo("v"));
-            Assert.That(a.ConvertDbValueToFieldValue("NS", "v", typeof(string)), Is.Null);
-            Assert.Throws<NetSuiteException>(() => a.GetConnection("NS"));
-            Assert.Throws<NetSuiteException>(() => a.ExecuteSqlCommandAsync("NS", new DbSqlCommand { CommandText = "x" }));
-            await a.GetCustomTableDefinitionsAsync("NS", "customer");
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            //障害: customer への問い合わせが全部 500
+            _h.Fake.Override(e => e.IsSuiteQl && e.Body.Contains("customer"), _ => FakeNetSuite.ErrorDetails(HttpStatusCode.InternalServerError, ("An unexpected error occurred.", "UNEXPECTED_ERROR", "")), times: 100);
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(CustomerQuery("id", "companyname", "creditlimit")))!;
+
+            Assert.That(e.Kind, Is.Not.EqualTo(NetSuiteErrorKind.NotSupported));
+            Assert.That(e.StatusCode, Is.EqualTo(HttpStatusCode.InternalServerError));
+            Assert.That(e.Message, Does.Not.Contain("cannot read the following"));
+            //確かめたのは id だけ (ほかの列は確かめない)
+            Assert.That(_h.Fake.Requests.Where(r => r.IsSuiteQl).Skip(1).Select(r => r.Json!["q"]!.GetValue<string>()), Is.EqualTo(new[] { "select nsc.id from customer nsc" }));
         }
 
         [Test]
-        public void GetDataSourceはOracleで接続文字列を返さない()
+        public void SuiteQLが500で使った列が全部読めないなら無い列と言わず元のエラーのまま()
         {
-            var dataSource = _h.Accessor.GetDataSource("NS")!;
-            Assert.That(dataSource.Name, Is.EqualTo("NS"));
-            Assert.That(dataSource.DataSourceType, Is.EqualTo(DataSourceType.Oracle));
-            Assert.That(dataSource.ConnectionString, Is.Empty);
+            //id は読めるが、ほかの列は全部 500 (障害の見込み)
+            _h.Fake.Override(e => e.IsSuiteQl && (e.Body.Contains("companyname") || e.Body.Contains("creditlimit")), _ => FakeNetSuite.ErrorDetails(HttpStatusCode.InternalServerError, ("An unexpected error occurred.", "UNEXPECTED_ERROR", "")), times: 100);
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(CustomerQuery("id", "companyname", "creditlimit")))!;
+
+            Assert.That(e.Kind, Is.Not.EqualTo(NetSuiteErrorKind.NotSupported));
+            Assert.That(e.Message, Does.Not.Contain("cannot read the following"));
         }
 
         [Test]
@@ -482,18 +487,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "customer", "subsidiary" }));
             Assert.That(tables[0].Columns.Select(e => e.Name), Does.Contain("companyname"));
             Assert.That(tables[1].Columns.Select(e => e.Name), Is.EqualTo(new[] { "id", "name" }));
-        }
-
-        [Test]
-        public void GetConnectionは例外()
-        {
-            Assert.Throws<NetSuiteException>(() => _h.Accessor.GetConnection("NS"));
-        }
-
-        [Test]
-        public void SQLの直接実行は例外()
-        {
-            Assert.Throws<NetSuiteException>(() => _h.Accessor.ExecuteSqlCommandAsync("NS", new DbSqlCommand { CommandText = "select 1 from dual" }));
         }
     }
 }

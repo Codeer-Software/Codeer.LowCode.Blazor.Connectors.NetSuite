@@ -84,7 +84,7 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 | 場所 | 内容 |
 |---|---|
 | `LowCodeApp.Client.Shared/Services/AppInfoService.cs`・`LowCodeApp.Server/Program.cs` | `NetSuiteFieldsInitializer.Initialize()` (画面用のパッケージ `Codeer.LowCode.Blazor.Connectors.NetSuite` は `LowCodeApp.Client.Shared` が参照) |
-| `LowCodeApp.Server/Infrastructure/DataService.cs` | `NetSuite` プロパティ (`NetSuiteDbAccessor`) |
+| `LowCodeApp.Server/Infrastructure/DataService.cs` | `ModuleDbAccess` プロパティ (`ConnectorDbAccessor` + `NetSuiteConnector`) |
 | `LowCodeApp.Server/Controllers/NetSuiteAttachmentsController.cs` | ダウンロードの口。添付の途中で失敗したときの文言は `Infrastructure/ExceptionHandlerUtils.cs` |
 
 DB とデザインの置き場所は `LowCodeApp.Server/appsettings.Development.json` (`ConnectionStrings:Main`・`DesignFileDirectory`) です。環境変数 `ConnectionStrings__Main`・`DesignFileDirectory` でも上書きできます。

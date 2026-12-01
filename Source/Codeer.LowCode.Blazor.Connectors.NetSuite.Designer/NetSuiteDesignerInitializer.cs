@@ -1,5 +1,6 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
@@ -53,7 +54,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
         {
             var directory = GetProjectDirectory();
             if (string.IsNullOrEmpty(directory)) return inner;
-            return new NetSuiteDbAccessor(inner, NetSuiteConnection.FromDataSources(dataSources), NetSuiteMetadataFile.FromProject(directory));
+            var metadataFile = NetSuiteMetadataFile.FromProject(directory);
+            return new ConnectorDbAccessor(inner, NetSuiteConnection.FromDataSources(dataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray());
         }
 
         static string? GetProjectDirectory()

@@ -2,6 +2,7 @@ using NetSuite.Mock;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
 using Codeer.LowCode.Blazor.DataIO.Db.Definition;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -14,7 +15,7 @@ using System.Text.Json.Nodes;
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 {
     /// <summary>
-    /// メタ情報のファイル (NetSuiteMetadataFile) の書き出し (UpdateAsync) と、それを読む NetSuiteDbAccessor (プロジェクト / 配られたデザイン) をモックで確かめる。
+    /// メタ情報のファイル (NetSuiteMetadataFile) の書き出し (UpdateAsync) と、それを読む NetSuiteConnector (プロジェクト / 配られたデザイン) をモックで確かめる。
     /// </summary>
     public class NetSuiteMetadataFileTest
     {
@@ -241,8 +242,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("customer", null, null)]
         public void 取引の種別と明細の表にする明細(string recordType, string? transactionType, string? lineSublist)
         {
-            Assert.That(SuiteQlTranslator.GetTransactionType(recordType), Is.EqualTo(transactionType));
-            Assert.That(SuiteQlTranslator.GetLineSublist(recordType), Is.EqualTo(lineSublist));
+            Assert.That(SuiteQl.GetTransactionType(recordType), Is.EqualTo(transactionType));
+            Assert.That(SuiteQl.GetLineSublist(recordType), Is.EqualTo(lineSublist));
         }
 
         [Test]
@@ -307,12 +308,23 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var h = await StartAsync(metadataFile: ProjectFile);
 
             Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customrecord_sample"));
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.QueryAsync(TestConnections.DataSourceName, "select \"customrecord_sample\".\"id\" as \"a\" from \"customrecord_sample\"", new()));
-            var args = new Dictionary<string, object?> { [":p0"] = "x" };
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.InsertAsync(TestConnections.DataSourceName,
-                "BEGIN INSERT INTO \"customrecord_sample\"(\"name\") VALUES (:p0) RETURNING \"id\" INTO :returning_id; END;", args));
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "delete from \"customrecord_sample\" where \"id\"=:pid0",
-                new Dictionary<string, object?> { [":pid0"] = "1" }));
+            var connector = h.Accessor.GetConnector(TestConnections.DataSourceName)!;
+            var id = new DbColumnRef { Name = "id" };
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "customrecord_sample" }, Columns = { id } }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "customrecord_sample" }, Columns = { id }, IncludeTotalCount = true }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.InsertAsync(new DbInsertCommand
+            {
+                Table = "customrecord_sample",
+                Values = { new DbColumnValue { ColumnName = "name", Value = "x" } },
+                IdColumnNames = { "id" },
+            }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.UpdateAsync(new DbUpdateCommand
+            {
+                Table = "customrecord_sample",
+                Values = { new DbColumnValue { ColumnName = "name", Value = "x" } },
+                Key = { new DbColumnValue { ColumnName = "id", Value = "1" } },
+            }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.DeleteAsync(new DbDeleteCommand { Table = "customrecord_sample", Key = { new DbColumnValue { ColumnName = "id", Value = "1" } } }));
             Assert.That(h.Recorder.Requests, Is.Empty);
         }
 
