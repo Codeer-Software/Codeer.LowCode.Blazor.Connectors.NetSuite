@@ -4,7 +4,7 @@
 データソースが NetSuite のモジュールは、**DB のテーブルに結び付けたモジュールと同じ作り**で、読み書きの先が NetSuite のレコードになる。
 フィールドもスクリプトも専用のものは無い。URL・JSON・SuiteQL を書くことも無い。
 
-NetSuite のデータソースかどうかは、データソースの `ConnectionString` が `Provider=NetSuite;` で始まることで分かる (`DataSourceType` は `Oracle` と書かれている)。
+NetSuite のデータソースかどうかは、データソースの `ConnectionString` が `Provider=NetSuite;` で始まることで分かる (`DataSourceType` は `Connector` = DB ではないデータソース)。
 扱えるレコードは、メタ情報のファイルに入っているものだけ。
 
 レコードの定義 (テーブルの定義) は、プロジェクトのサーバー専用ファイル `ServerFiles/netsuite.<データソース名>.metadata.json` から読まれる (NetSuite には取りに行かない)。

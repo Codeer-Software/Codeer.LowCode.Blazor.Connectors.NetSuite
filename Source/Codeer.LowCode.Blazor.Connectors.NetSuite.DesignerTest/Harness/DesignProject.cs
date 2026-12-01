@@ -36,7 +36,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Harness
                 ["DataSources"] = new JsonArray(new JsonObject
                 {
                     ["Name"] = DataSourceName,
-                    ["DataSourceType"] = "Oracle",
+                    ["DataSourceType"] = "Connector",
                 }),
                 ["FileStorageNames"] = new JsonArray(),
             });

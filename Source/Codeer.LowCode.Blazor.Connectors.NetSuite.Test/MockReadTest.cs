@@ -1,6 +1,6 @@
 using NetSuite.Mock;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Match;
@@ -294,11 +294,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 件数の倍数でない読み飛ばしでも指定どおりの行を読む()
         {
             var connector = _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
-            async Task<List<object?[]>> Select(int? limit, int offset) => (await connector.SelectAsync(new DbSelectQuery
+            async Task<List<object?[]>> Select(int? limit, int offset) => (await connector.SelectAsync(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer" },
-                Columns = { new DbColumnRef { Name = "id" } },
-                OrderBy = { new DbColumnOrder { Column = new DbColumnRef { Name = "id" } } },
+                Source = new ConnectorRowSource { Table = "customer" },
+                Columns = { new ConnectorColumnRef { Name = "id" } },
+                OrderBy = { new ConnectorColumnOrder { Column = new ConnectorColumnRef { Name = "id" } } },
                 Limit = limit,
                 Offset = offset,
             })).Rows;

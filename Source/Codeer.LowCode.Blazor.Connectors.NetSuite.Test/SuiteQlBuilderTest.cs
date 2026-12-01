@@ -1,7 +1,7 @@
 using Codeer.LowCode.Blazor.Aggregation;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository.Match;
 using System.Text.Json;
 
@@ -78,18 +78,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         static NetSuiteRecordDefinition Get(string name)
             => _definitions.TryGetValue(name, out var definition) ? definition : throw new NetSuiteException($"Record type '{name}' is not in the metadata.");
 
-        static DbColumnRef C(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
+        static ConnectorColumnRef C(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
 
-        static DbSelectQuery Query(string table, DbCondition? where, params string[] columns) => new()
+        static ConnectorSelectQuery Query(string table, ConnectorCondition? where, params string[] columns) => new()
         {
-            Source = new DbRowSource { Table = table, Where = where },
+            Source = new ConnectorRowSource { Table = table, Where = where },
             Columns = columns.Select(e => C(e)).ToList(),
         };
 
-        static SuiteQlSelect Select(DbSelectQuery query) => SuiteQlBuilder.Select(query, Get);
+        static SuiteQlSelect Select(ConnectorSelectQuery query) => SuiteQlBuilder.Select(query, Get);
 
         //customer の id だけを読む文の where 句 (order by の前まで)
-        static (string Where, List<string> Parameters) Where(DbCondition condition)
+        static (string Where, List<string> Parameters) Where(ConnectorCondition condition)
         {
             var select = Select(Query("customer", condition, "id"));
             const string head = "select a0.id as c0 from customer a0 where ";
@@ -97,19 +97,19 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             return (select.Sql[head.Length..^" order by a0.id".Length], select.Parameters);
         }
 
-        static DbCompareCondition Compare(string column, DbComparison comparison, object value) => new() { Column = C(column), Comparison = comparison, Value = value };
+        static ConnectorCompareCondition Compare(string column, ConnectorComparison comparison, object value) => new() { Column = C(column), Comparison = comparison, Value = value };
 
         // ---------------------------------------------------------------- 値・並び・ページング
 
         [Test]
         public void 文字の値は疑問符になり出現順にパラメータに入る()
         {
-            var (where, parameters) = Where(new DbAndCondition
+            var (where, parameters) = Where(new ConnectorAndCondition
             {
                 Conditions =
                 {
-                    new DbOrCondition { Conditions = { Compare("companyname", DbComparison.Equal, "O'Neil"), Compare("companyname", DbComparison.Equal, "B") } },
-                    Compare("id", DbComparison.Equal, "5"),
+                    new ConnectorOrCondition { Conditions = { Compare("companyname", ConnectorComparison.Equal, "O'Neil"), Compare("companyname", ConnectorComparison.Equal, "B") } },
+                    Compare("id", ConnectorComparison.Equal, "5"),
                 },
             });
             Assert.That(where, Is.EqualTo("((a0.companyname = ?) or (a0.companyname = ?)) and (a0.id = ?)"));
@@ -119,16 +119,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 真偽と数と日付はリテラルになり日時は生の列とUTCの時点で比べる()
         {
-            var (where, parameters) = Where(new DbAndCondition
+            var (where, parameters) = Where(new ConnectorAndCondition
             {
                 Conditions =
                 {
-                    Compare("isinactive", DbComparison.Equal, false),
-                    Compare("isinactive", DbComparison.NotEqual, true),
-                    Compare("creditlimit", DbComparison.GreaterThanOrEqual, 10.5m),
-                    Compare("creditlimit", DbComparison.LessThan, 3),
-                    Compare("startdate", DbComparison.LessThan, new DateOnly(2026, 1, 2)),
-                    Compare("lastmodifieddate", DbComparison.GreaterThanOrEqual, new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc)),
+                    Compare("isinactive", ConnectorComparison.Equal, false),
+                    Compare("isinactive", ConnectorComparison.NotEqual, true),
+                    Compare("creditlimit", ConnectorComparison.GreaterThanOrEqual, 10.5m),
+                    Compare("creditlimit", ConnectorComparison.LessThan, 3),
+                    Compare("startdate", ConnectorComparison.LessThan, new DateOnly(2026, 1, 2)),
+                    Compare("lastmodifieddate", ConnectorComparison.GreaterThanOrEqual, new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc)),
                 },
             });
             Assert.That(where, Is.EqualTo(
@@ -144,9 +144,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //本体は DateTimeOffset からの変換で Local の DateTime を渡すことがある (書く値と同じ扱い)
             var local = new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Local);
             var utcText = local.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-            Assert.That(Where(Compare("lastmodifieddate", DbComparison.Equal, local)).Where,
+            Assert.That(Where(Compare("lastmodifieddate", ConnectorComparison.Equal, local)).Where,
                 Is.EqualTo($"a0.lastmodifieddate = FROM_TZ(TO_TIMESTAMP('{utcText}', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')"));
-            Assert.That(Where(Compare("lastmodifieddate", DbComparison.Equal, new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Unspecified))).Where,
+            Assert.That(Where(Compare("lastmodifieddate", ConnectorComparison.Equal, new DateTime(2026, 1, 2, 12, 0, 0, DateTimeKind.Unspecified))).Where,
                 Is.EqualTo("a0.lastmodifieddate = FROM_TZ(TO_TIMESTAMP('2026-01-02 12:00:00', 'YYYY-MM-DD HH24:MI:SS'), 'UTC')"));
         }
 
@@ -165,7 +165,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void 並びの最後にidを足し既に主表のidで並べていれば足さない()
         {
             var query = Query("customer", null, "id");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("companyname"), IsDescending = true });
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("companyname"), IsDescending = true });
             query.Limit = 50;
             query.Offset = 100;
             var select = Select(query);
@@ -173,7 +173,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That((select.Limit, select.Offset), Is.EqualTo((50, 100)));
 
             var byId = Query("customer", null, "id");
-            byId.OrderBy.Add(new DbColumnOrder { Column = C("id"), IsDescending = true });
+            byId.OrderBy.Add(new ConnectorColumnOrder { Column = C("id"), IsDescending = true });
             Assert.That(Select(byId).Sql, Is.EqualTo("select a0.id as c0 from customer a0 order by a0.id desc"));
         }
 
@@ -181,21 +181,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void 日時の列の並びは生の列()
         {
             var query = Query("customer", null, "id");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("lastmodifieddate"), IsDescending = true });
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("lastmodifieddate"), IsDescending = true });
             Assert.That(Select(query).Sql, Is.EqualTo("select a0.id as c0 from customer a0 order by a0.lastmodifieddate desc, a0.id"));
         }
 
         [Test]
         public void 件数の文には並びを付けない()
         {
-            var count = SuiteQlBuilder.Count(new DbRowSource { Table = "customer", Where = Compare("isinactive", DbComparison.Equal, false) }, Get);
+            var count = SuiteQlBuilder.Count(new ConnectorRowSource { Table = "customer", Where = Compare("isinactive", ConnectorComparison.Equal, false) }, Get);
             Assert.That(count.Sql, Is.EqualTo("select count(*) as cnt from customer a0 where a0.isinactive = 'F'"));
         }
 
         [Test]
         public void 部分一致は逆スラッシュで逃がしパーセントと下線は普通の文字()
         {
-            var (where, parameters) = Where(new DbContainsCondition { Column = C("companyname"), Text = @"a%b_c\d" });
+            var (where, parameters) = Where(new ConnectorContainsCondition { Column = C("companyname"), Text = @"a%b_c\d" });
             Assert.That(where, Is.EqualTo(@"a0.companyname like ? escape '\'"));
             Assert.That(parameters, Is.EqualTo(new[] { @"%a\%b\_c\\d%" }));
         }
@@ -203,7 +203,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 含まないはnot_like()
         {
-            var (where, parameters) = Where(new DbContainsCondition { Column = C("companyname"), Text = "a_b", IsNot = true });
+            var (where, parameters) = Where(new ConnectorContainsCondition { Column = C("companyname"), Text = "a_b", IsNot = true });
             Assert.That(where, Is.EqualTo(@"a0.companyname not like ? escape '\'"));
             Assert.That(parameters, Is.EqualTo(new[] { @"%a\_b%" }));
         }
@@ -213,25 +213,25 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void existsとnot_existsは結び付きの列を外側の別名で書き中の条件のパラメータも出現順()
         {
-            DbExistsCondition Exists(bool isNot) => new()
+            ConnectorExistsCondition Exists(bool isNot) => new()
             {
                 IsNot = isNot,
-                Source = new DbRowSource
+                Source = new ConnectorRowSource
                 {
                     Table = "subsidiary",
-                    Where = new DbAndCondition
+                    Where = new ConnectorAndCondition
                     {
                         Conditions =
                         {
-                            new DbOuterColumnCondition { Column = C("id"), Comparison = DbComparison.Equal, OuterColumn = C("subsidiary") },
-                            Compare("name", DbComparison.Equal, "Japan"),
+                            new ConnectorOuterColumnCondition { Column = C("id"), Comparison = ConnectorComparison.Equal, OuterColumn = C("subsidiary") },
+                            Compare("name", ConnectorComparison.Equal, "Japan"),
                         },
                     },
                 },
             };
-            var (where, parameters) = Where(new DbAndCondition
+            var (where, parameters) = Where(new ConnectorAndCondition
             {
-                Conditions = { Compare("companyname", DbComparison.Equal, "A"), Exists(false), Exists(true), Compare("id", DbComparison.Equal, "9") },
+                Conditions = { Compare("companyname", ConnectorComparison.Equal, "A"), Exists(false), Exists(true), Compare("id", ConnectorComparison.Equal, "9") },
             });
             Assert.That(where, Is.EqualTo(
                 "(a0.companyname = ?)" +
@@ -245,9 +245,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void 列どうしの比較は日時の列も生の列で比べる()
         {
             //日時の SYS_EXTRACT_UTC どうしの比較は、取引の派生表で SuiteQL が断る (実物で 400)
-            var (where, _) = Where(new DbExistsCondition
+            var (where, _) = Where(new ConnectorExistsCondition
             {
-                Source = new DbRowSource { Table = "customer", Where = new DbOuterColumnCondition { Column = C("lastmodifieddate"), Comparison = DbComparison.GreaterThan, OuterColumn = C("lastmodifieddate") } },
+                Source = new ConnectorRowSource { Table = "customer", Where = new ConnectorOuterColumnCondition { Column = C("lastmodifieddate"), Comparison = ConnectorComparison.GreaterThan, OuterColumn = C("lastmodifieddate") } },
             });
             Assert.That(where, Is.EqualTo("exists (select 1 from customer a1 where a1.lastmodifieddate > a0.lastmodifieddate)"));
         }
@@ -255,34 +255,34 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 外側の無いexistsの外の列は例外()
         {
-            var e = Assert.Throws<NetSuiteException>(() => Where(new DbOuterColumnCondition { Column = C("id"), Comparison = DbComparison.Equal, OuterColumn = C("id") }))!;
+            var e = Assert.Throws<NetSuiteException>(() => Where(new ConnectorOuterColumnCondition { Column = C("id"), Comparison = ConnectorComparison.Equal, OuterColumn = C("id") }))!;
             Assert.That(e.Message, Does.Contain("outer query"));
         }
 
         [Test]
         public void InとNotInは文字の値を出現順にパラメータに入れる()
         {
-            var (inWhere, inParameters) = Where(new DbInCondition { Column = C("companyname"), Values = { "a", "b" } });
+            var (inWhere, inParameters) = Where(new ConnectorInCondition { Column = C("companyname"), Values = { "a", "b" } });
             Assert.That(inWhere, Is.EqualTo("a0.companyname in (?, ?)"));
             Assert.That(inParameters, Is.EqualTo(new[] { "a", "b" }));
 
-            var (notInWhere, _) = Where(new DbInCondition { Column = C("creditlimit"), Values = { 1m, 2.5m }, IsNot = true });
+            var (notInWhere, _) = Where(new ConnectorInCondition { Column = C("creditlimit"), Values = { 1m, 2.5m }, IsNot = true });
             Assert.That(notInWhere, Is.EqualTo("a0.creditlimit not in (1, 2.5)"));
         }
 
         [Test]
         public void 日時の列のInは生の列とUTCの時点()
         {
-            var (where, _) = Where(new DbInCondition { Column = C("lastmodifieddate"), Values = { new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc) } });
+            var (where, _) = Where(new ConnectorInCondition { Column = C("lastmodifieddate"), Values = { new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc) } });
             Assert.That(where, Is.EqualTo("a0.lastmodifieddate in (FROM_TZ(TO_TIMESTAMP('2026-03-04 05:06:07', 'YYYY-MM-DD HH24:MI:SS'), 'UTC'))"));
         }
 
         [Test]
         public void Orは子を括弧で包む()
         {
-            var (where, _) = Where(new DbOrCondition
+            var (where, _) = Where(new ConnectorOrCondition
             {
-                Conditions = { Compare("isinactive", DbComparison.Equal, true), new DbIsNullCondition { Column = C("companyname") } },
+                Conditions = { Compare("isinactive", ConnectorComparison.Equal, true), new ConnectorIsNullCondition { Column = C("companyname") } },
             });
             Assert.That(where, Is.EqualTo("(a0.isinactive = 'T') or (a0.companyname is null)"));
         }
@@ -290,15 +290,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void どの行も合わないは1と0の比較()
         {
-            Assert.That(Where(new DbNoRowsCondition()).Where, Is.EqualTo("1=0"));
+            Assert.That(Where(new ConnectorNoRowsCondition()).Where, Is.EqualTo("1=0"));
         }
 
         [Test]
         public void 空の判定はis_nullとis_not_nullで日時も生の列()
         {
-            Assert.That(Where(new DbIsNullCondition { Column = C("companyname") }).Where, Is.EqualTo("a0.companyname is null"));
-            Assert.That(Where(new DbIsNullCondition { Column = C("companyname"), IsNot = true }).Where, Is.EqualTo("a0.companyname is not null"));
-            Assert.That(Where(new DbIsNullCondition { Column = C("lastmodifieddate") }).Where, Is.EqualTo("a0.lastmodifieddate is null"));
+            Assert.That(Where(new ConnectorIsNullCondition { Column = C("companyname") }).Where, Is.EqualTo("a0.companyname is null"));
+            Assert.That(Where(new ConnectorIsNullCondition { Column = C("companyname"), IsNot = true }).Where, Is.EqualTo("a0.companyname is not null"));
+            Assert.That(Where(new ConnectorIsNullCondition { Column = C("lastmodifieddate") }).Where, Is.EqualTo("a0.lastmodifieddate is null"));
         }
 
         // ---------------------------------------------------------------- 結合
@@ -306,9 +306,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 結合は左外部結合で結合先の列も種類が分かる()
         {
-            var query = new DbSelectQuery
+            var query = new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
                 Columns = { C("subsidiary"), C("name", 0) },
             };
             var select = Select(query);
@@ -319,9 +319,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 数と文字の結合は両辺を文字にして比べる()
         {
-            var query = new DbSelectQuery
+            var query = new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("creditlimit"), ToColumnName = "id", CompareAsText = true } } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("creditlimit"), ToColumnName = "id", CompareAsText = true } } },
                 Columns = { C("name", 0) },
             };
             Assert.That(Select(query).Sql, Is.EqualTo(
@@ -334,21 +334,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public void 定義の無い表は例外_結合先とexistsの中も()
         {
             Assert.Throws<NetSuiteException>(() => Select(Query("employee", null, "id")));
-            Assert.Throws<NetSuiteException>(() => Select(new DbSelectQuery
+            Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "employee", FromColumn = C("id"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "employee", FromColumn = C("id"), ToColumnName = "id" } } },
                 Columns = { C("id") },
             }));
-            Assert.Throws<NetSuiteException>(() => Where(new DbExistsCondition { Source = new DbRowSource { Table = "employee" } }));
+            Assert.Throws<NetSuiteException>(() => Where(new ConnectorExistsCondition { Source = new ConnectorRowSource { Table = "employee" } }));
         }
 
         [Test]
         public void 無い列は例外_読む列と条件と並び()
         {
             Assert.That(Assert.Throws<NetSuiteException>(() => Select(Query("customer", null, "nosuchcolumn")))!.Message, Does.Contain("has no field 'nosuchcolumn'"));
-            Assert.Throws<NetSuiteException>(() => Where(Compare("nosuchcolumn", DbComparison.Equal, "a")));
+            Assert.Throws<NetSuiteException>(() => Where(Compare("nosuchcolumn", ConnectorComparison.Equal, "a")));
             var query = Query("customer", null, "id");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("nosuchcolumn") });
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("nosuchcolumn") });
             Assert.Throws<NetSuiteException>(() => Select(query));
         }
 
@@ -356,20 +356,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("files", "attachments")]
         public void 明細と添付の列は条件と並びと結合に使えない(string column, string kind)
         {
-            Assert.That(Assert.Throws<NetSuiteException>(() => Select(Query("salesorder", Compare(column, DbComparison.Equal, "1"), "id")))!.Message,
+            Assert.That(Assert.Throws<NetSuiteException>(() => Select(Query("salesorder", Compare(column, ConnectorComparison.Equal, "1"), "id")))!.Message,
                 Does.Contain($"The {kind} column '{column}'"));
             var ordered = Query("salesorder", null, "id");
-            ordered.OrderBy.Add(new DbColumnOrder { Column = C(column) });
+            ordered.OrderBy.Add(new ConnectorColumnOrder { Column = C(column) });
             Assert.Throws<NetSuiteException>(() => Select(ordered));
-            Assert.Throws<NetSuiteException>(() => Select(new DbSelectQuery
+            Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "salesorder", Joins = { new DbJoin { JoinId = 0, Table = "customer", FromColumn = C(column), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { Table = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, Table = "customer", FromColumn = C(column), ToColumnName = "id" } } },
                 Columns = { C("id") },
             }));
             //結合先の明細の列は読む列にもできない
-            Assert.Throws<NetSuiteException>(() => Select(new DbSelectQuery
+            Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "salesorder", FromColumn = C("id"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = C("id"), ToColumnName = "id" } } },
                 Columns = { C(column, 0) },
             }));
         }
@@ -386,7 +386,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 取引の表は使う列だけを並べた派生表になる()
         {
-            var select = Select(Query("salesorder", Compare("createddate", DbComparison.GreaterThanOrEqual, new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc)), "id", "memo", "subsidiary"));
+            var select = Select(Query("salesorder", Compare("createddate", ConnectorComparison.GreaterThanOrEqual, new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc)), "id", "memo", "subsidiary"));
             Assert.That(select.Sql, Is.EqualTo(
                 "select a0.id as c0, a0.memo as c1, a0.subsidiary as c2" +
                 " from (select nsh.createddate, nsh.id, nsh.memo, nsh.subsidiary from transaction nsh where nsh.type = 'SalesOrd') a0" +
@@ -396,7 +396,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 件数だけの取引の表はidだけを並べる()
         {
-            var count = SuiteQlBuilder.Count(new DbRowSource { Table = "salesorder" }, Get);
+            var count = SuiteQlBuilder.Count(new ConnectorRowSource { Table = "salesorder" }, Get);
             Assert.That(count.Sql, Is.EqualTo("select count(*) as cnt from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') a0"));
         }
 
@@ -404,8 +404,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("purchaseorder", "PurchOrd")]
         public void ヘッダの部門は取引の主の行から読み読む列と条件と並びと集計で使える(string table, string type)
         {
-            var query = Query(table, Compare("department", DbComparison.Equal, "7"), "id", "memo", "department");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("department") });
+            var query = Query(table, Compare("department", ConnectorComparison.Equal, "7"), "id", "memo", "department");
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("department") });
             var select = Select(query);
             Assert.That(select.Sql, Is.EqualTo(
                 "select a0.id as c0, a0.memo as c1, a0.department as c2" +
@@ -416,11 +416,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(select.SourceColumns.Single(e => e.Column == "department").SqlTable, Is.EqualTo("transactionline"));
             Assert.That(select.SourceColumns.Single(e => e.Column == "memo").SqlTable, Is.EqualTo("transaction"));
 
-            var aggregate = SuiteQlBuilder.Aggregate(new DbAggregateQuery
+            var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = table },
-                Groups = { new DbAggregateGroup { Column = C("department") } },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Count } },
+                Source = new ConnectorRowSource { Table = table },
+                Groups = { new ConnectorAggregateGroup { Column = C("department") } },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
             }, Get);
             Assert.That(aggregate.Select.Sql, Does.Contain(
                 $"from (select nsh.id, nsm.department from transaction nsh inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T' where nsh.type = '{type}') a0" +
@@ -449,15 +449,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("creditmemo", "CustCred")]
         public void 符号が逆の取引のヘッダの合計と税は読む列と条件と集計で符号を戻す(string table, string type)
         {
-            var select = Select(Query(table, Compare("total", DbComparison.GreaterThanOrEqual, 100m), "id", "total", "taxtotal"));
+            var select = Select(Query(table, Compare("total", ConnectorComparison.GreaterThanOrEqual, 100m), "id", "total", "taxtotal"));
             Assert.That(select.Sql, Is.EqualTo(
                 $"select a0.id as c0, (- a0.total) as c1, (- a0.taxtotal) as c2 from (select nsh.total, nsh.id, nsh.taxtotal from transaction nsh where nsh.type = '{type}') a0" +
                 " where (- a0.total) >= 100 order by a0.id"));
 
-            var sum = SuiteQlBuilder.Aggregate(new DbAggregateQuery
+            var sum = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = table },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
+                Source = new ConnectorRowSource { Table = table },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
             }, Get);
             Assert.That(sum.Select.Sql, Does.StartWith("select sum((- a0.total)) as m0, "));
         }
@@ -480,11 +480,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("opportunity_item", "Opprtnty")]
         public void 符号が逆の取引の明細の数量と金額は読む列と条件と並びで符号を戻し単価は戻さない(string table, string type)
         {
-            var query = Query(table, new DbAndCondition
+            var query = Query(table, new ConnectorAndCondition
             {
-                Conditions = { Compare("quantity", DbComparison.GreaterThanOrEqual, 5m), Compare("rate", DbComparison.GreaterThan, 1m), Compare("amount", DbComparison.LessThan, 100m) },
+                Conditions = { Compare("quantity", ConnectorComparison.GreaterThanOrEqual, 5m), Compare("rate", ConnectorComparison.GreaterThan, 1m), Compare("amount", ConnectorComparison.LessThan, 100m) },
             }, "uniquekey", "quantity", "rate", "amount", "grossamt", "tax1amt", "expectedshipdate");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("amount"), IsDescending = true });
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("amount"), IsDescending = true });
             var select = Select(query);
             Assert.That(select.Sql, Is.EqualTo(
                 "select a0.uniquekey as c0, (- a0.quantity) as c1, a0.rate as c2, (- a0.amount) as c3, (- a0.grossamt) as c4, (- a0.tax1amt) as c5," +
@@ -496,17 +496,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 符号が逆の取引の明細の集計は符号を戻した値で集める()
         {
-            var aggregate = SuiteQlBuilder.Aggregate(new DbAggregateQuery
+            var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = "invoice_item" },
-                Groups = { new DbAggregateGroup { Column = C("item") } },
+                Source = new ConnectorRowSource { Table = "invoice_item" },
+                Groups = { new ConnectorAggregateGroup { Column = C("item") } },
                 Measures =
                 {
-                    new DbAggregateMeasure { Function = AggregateFunction.Sum, Column = C("quantity") },
-                    new DbAggregateMeasure { Function = AggregateFunction.Max, Column = C("rate") },
-                    new DbAggregateMeasure { Function = AggregateFunction.Min, Column = C("tax1amt") },
+                    new ConnectorAggregateMeasure { Function = AggregateFunction.Sum, Column = C("quantity") },
+                    new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = C("rate") },
+                    new ConnectorAggregateMeasure { Function = AggregateFunction.Min, Column = C("tax1amt") },
                 },
-                Having = { new DbAggregateHaving { MeasureIndex = 0, Comparison = DbComparison.GreaterThan, Value = 10 } },
+                Having = { new ConnectorAggregateHaving { MeasureIndex = 0, Comparison = ConnectorComparison.GreaterThan, Value = 10 } },
             }, Get);
             Assert.That(aggregate.Select.Sql, Does.Contain("sum((- a0.quantity)) as m0, max(a0.rate) as m1, min((- a0.tax1amt)) as m2"));
             Assert.That(aggregate.Select.Sql, Does.Contain("having sum((- a0.quantity)) > 10"));
@@ -517,7 +517,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("itemreceipt_item", "ItemRcpt")]
         public void 符号が同じ取引の明細の表は符号を変えない(string table, string type)
         {
-            var select = Select(Query(table, Compare("quantity", DbComparison.GreaterThanOrEqual, 5m), "quantity", "amount", "grossamt", "tax1amt"));
+            var select = Select(Query(table, Compare("quantity", ConnectorComparison.GreaterThanOrEqual, 5m), "quantity", "amount", "grossamt", "tax1amt"));
             Assert.That(select.Sql, Is.EqualTo(
                 $"select a0.quantity as c0, a0.amount as c1, a0.grossamt as c2, a0.tax1amt as c3 from {LineSource(type, "quantity amount grossamt tax1amt uniquekey")}" +
                 " where a0.quantity >= 5 order by a0.uniquekey"));
@@ -526,9 +526,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 明細の表を結合しても符号を戻すのは明細の表の列だけ()
         {
-            var select = Select(new DbSelectQuery
+            var select = Select(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "salesorder_item", FromColumn = C("id"), ToColumnName = "item" } } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder_item", FromColumn = C("id"), ToColumnName = "item" } } },
                 Columns = { C("creditlimit"), C("amount", 0) },
             });
             Assert.That(select.Sql, Does.StartWith("select a0.creditlimit as c0, (- a1.amount) as c1 from customer a0 left join "));
@@ -539,19 +539,19 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 集計の並びは種類ごとにselectの項目の番号で並べ候補の順はcase式()
         {
-            var aggregate = SuiteQlBuilder.Aggregate(new DbAggregateQuery
+            var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
-                Groups = { new DbAggregateGroup { Column = C("subsidiary") } },
+                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
+                Groups = { new ConnectorAggregateGroup { Column = C("subsidiary") } },
                 //利用者の値 (件数) の後ろに、本体が足した表示名の Min
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Count }, new DbAggregateMeasure { Function = AggregateFunction.Min, Column = C("name", 0) } },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count }, new ConnectorAggregateMeasure { Function = AggregateFunction.Min, Column = C("name", 0) } },
                 OrderBy =
                 {
-                    new DbMeasureOrder { MeasureIndex = 0, IsDescending = true },
-                    new DbGroupEmptyLastOrder { GroupIndex = 0 },
-                    new DbGroupListOrder { GroupIndex = 0, Values = { "3", "1" }, IsDescending = true },
-                    new DbMeasureOrder { MeasureIndex = 1 },
-                    new DbGroupValueOrder { GroupIndex = 0 },
+                    new ConnectorMeasureOrder { MeasureIndex = 0, IsDescending = true },
+                    new ConnectorGroupEmptyLastOrder { GroupIndex = 0 },
+                    new ConnectorGroupListOrder { GroupIndex = 0, Values = { "3", "1" }, IsDescending = true },
+                    new ConnectorMeasureOrder { MeasureIndex = 1 },
+                    new ConnectorGroupValueOrder { GroupIndex = 0 },
                 },
             }, Get);
             const string rank = "case when a0.subsidiary = '3' then 0 when a0.subsidiary = '1' then 1 else 2 end";
@@ -565,12 +565,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 候補の順の値は数の列なら数で書く()
         {
-            var aggregate = SuiteQlBuilder.Aggregate(new DbAggregateQuery
+            var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = "salesorder" },
-                Groups = { new DbAggregateGroup { Column = C("total") } },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Count } },
-                OrderBy = { new DbGroupListOrder { GroupIndex = 0, Values = { 10m, 2.5m } } },
+                Source = new ConnectorRowSource { Table = "salesorder" },
+                Groups = { new ConnectorAggregateGroup { Column = C("total") } },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
+                OrderBy = { new ConnectorGroupListOrder { GroupIndex = 0, Values = { 10m, 2.5m } } },
             }, Get);
             Assert.That(aggregate.Select.Sql, Does.Contain("case when a0.total = 10 then 0 when a0.total = 2.5 then 1 else 2 end as r0"));
             Assert.That(aggregate.Select.Parameters, Is.Empty);

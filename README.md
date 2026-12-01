@@ -20,7 +20,7 @@ NetSuite をデータソースの 1 つとして登録すると、DB のテー�
 ```json
 {
   "Name": "NetSuite",
-  "DataSourceType": "Oracle",
+  "DataSourceType": "Connector",
   "ConnectionString": "Provider=NetSuite;ServiceUrl=https://1234567.suitetalk.api.netsuite.com;ClientId=...;CertificateId=...;PrivateKeyPath=C:\\keys\\netsuite.pem"
 }
 ```

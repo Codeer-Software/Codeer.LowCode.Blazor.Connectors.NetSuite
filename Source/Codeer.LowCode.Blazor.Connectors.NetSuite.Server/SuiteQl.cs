@@ -5,7 +5,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     /// <summary>読み出しの結果の 1 列。</summary>
     class SuiteQlResultColumn
     {
-        /// <summary>本体に返す行の中の位置 (<see cref="Codeer.LowCode.Blazor.DataIO.Db.Connectors.DbSelectQuery.Columns"/> の番号)。集計の列では使わない。</summary>
+        /// <summary>本体に返す行の中の位置 (<see cref="Codeer.LowCode.Blazor.DataIO.Connectors.ConnectorSelectQuery.Columns"/> の番号)。集計の列では使わない。</summary>
         public int Index { get; init; }
         /// <summary>SuiteQL の結果での列名 (文で付けた別名。結果は名前をキーに返る)。</summary>
         public string SourceName { get; init; } = string.Empty;

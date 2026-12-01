@@ -1,6 +1,6 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository.Match;
 using NetSuite.Mock;
 using System.Text.Json.Nodes;
@@ -52,15 +52,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
 
-        static DbColumnRef C(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
+        static ConnectorColumnRef C(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
 
-        static DbSelectQuery Query(string table, DbCondition? where, params string[] columns) => new()
+        static ConnectorSelectQuery Query(string table, ConnectorCondition? where, params string[] columns) => new()
         {
-            Source = new DbRowSource { Table = table, Where = where },
+            Source = new ConnectorRowSource { Table = table, Where = where },
             Columns = columns.Select(e => C(e)).ToList(),
         };
 
-        static DbCompareCondition Compare(string column, DbComparison comparison, object value) => new() { Column = C(column), Comparison = comparison, Value = value };
+        static ConnectorCompareCondition Compare(string column, ConnectorComparison comparison, object value) => new() { Column = C(column), Comparison = comparison, Value = value };
 
         //コネクターを通さずにモックの SuiteQL を読む (列の値は文字)
         List<JsonObject> Raw(string q)
@@ -80,16 +80,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(all.Select(e => ((string)e[0]!, (string?)e[1], (string?)e[2])),
                 Is.EqualTo(new[] { ("1", "D1", "L1"), ("2", "D2", "L2"), ("3", "D2", "L3"), ("4", "D3", "L4") }));
 
-            var query = Query("salesorder", Compare("department", DbComparison.Equal, "D2"), "id");
-            query.OrderBy.Add(new DbColumnOrder { Column = C("location"), IsDescending = true });
+            var query = Query("salesorder", Compare("department", ConnectorComparison.Equal, "D2"), "id");
+            query.OrderBy.Add(new ConnectorColumnOrder { Column = C("location"), IsDescending = true });
             Assert.That((await Connector.SelectAsync(query)).Rows.Select(e => (string)e[0]!), Is.EqualTo(new[] { "3", "2" }));
 
-            var aggregate = await Connector.AggregateAsync(new DbAggregateQuery
+            var aggregate = await Connector.AggregateAsync(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = "salesorder" },
-                Groups = { new DbAggregateGroup { Column = C("department") } },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Count } },
-                OrderBy = { new DbGroupValueOrder { GroupIndex = 0 } },
+                Source = new ConnectorRowSource { Table = "salesorder" },
+                Groups = { new ConnectorAggregateGroup { Column = C("department") } },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
+                OrderBy = { new ConnectorGroupValueOrder { GroupIndex = 0 } },
             });
             Assert.That(aggregate.Rows.Select(e => (e.GroupValues[0], Convert.ToInt32(e.MeasureValues[0]))), Is.EqualTo(new (object?, int)[] { ("D1", 1), ("D2", 2), ("D3", 1) }));
         }
@@ -100,13 +100,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(Raw("select total, taxtotal from transaction where type = 'VendBill' order by id").Select(e => (e["total"]!.ToString(), e["taxtotal"]!.ToString())),
                 Is.EqualTo(new[] { ("-500", "-50"), ("-300", "-30") }));
 
-            var rows = (await Connector.SelectAsync(Query("vendorbill", Compare("total", DbComparison.GreaterThanOrEqual, 400m), "id", "total", "taxtotal"))).Rows;
+            var rows = (await Connector.SelectAsync(Query("vendorbill", Compare("total", ConnectorComparison.GreaterThanOrEqual, 400m), "id", "total", "taxtotal"))).Rows;
             Assert.That(rows.Select(e => ((string)e[0]!, Convert.ToDecimal(e[1]), Convert.ToDecimal(e[2]))), Is.EqualTo(new[] { ("11", 500m, 50m) }));
 
-            var sum = await Connector.AggregateAsync(new DbAggregateQuery
+            var sum = await Connector.AggregateAsync(new ConnectorAggregateQuery
             {
-                Source = new DbRowSource { Table = "vendorbill" },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
+                Source = new ConnectorRowSource { Table = "vendorbill" },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
             });
             Assert.That(Convert.ToDecimal(sum.Rows.Single().MeasureValues[0]), Is.EqualTo(800m));
         }
@@ -117,7 +117,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(Raw("select quantity, rate, amount from transactionline where transaction = 21 and mainline = 'F' order by id").Select(e => (e["quantity"]!.ToString(), e["rate"]!.ToString(), e["amount"]!.ToString())),
                 Is.EqualTo(new[] { ("-3", "10", "-30"), ("-1", "5", "-5") }));
 
-            var query = Query("invoice_item", Compare("amount", DbComparison.GreaterThan, 10m), "quantity", "rate", "amount");
+            var query = Query("invoice_item", Compare("amount", ConnectorComparison.GreaterThan, 10m), "quantity", "rate", "amount");
             var rows = (await Connector.SelectAsync(query)).Rows;
             Assert.That(rows.Select(e => (Convert.ToDecimal(e[0]), Convert.ToDecimal(e[1]), Convert.ToDecimal(e[2]))), Is.EqualTo(new[] { (3m, 10m, 30m) }));
         }
@@ -126,16 +126,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 取引の日時の列をexistsの結び付きと結合に使っても読む列と一緒に読める()
         {
             //SYS_EXTRACT_UTC どうしの比較は、取引の派生表で実物が断る (モックも断る)。結び付き・結合は生の列で比べる
-            var exists = Query("salesorder", new DbExistsCondition
+            var exists = Query("salesorder", new ConnectorExistsCondition
             {
-                Source = new DbRowSource
+                Source = new ConnectorRowSource
                 {
                     Table = "salesorder",
-                    Where = new DbAndCondition
+                    Where = new ConnectorAndCondition
                     {
                         Conditions =
                         {
-                            new DbOuterColumnCondition { Column = C("createddate"), Comparison = DbComparison.LessThan, OuterColumn = C("createddate") },
+                            new ConnectorOuterColumnCondition { Column = C("createddate"), Comparison = ConnectorComparison.LessThan, OuterColumn = C("createddate") },
                         },
                     },
                 },
@@ -144,9 +144,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(rows.Select(e => (string)e[0]!), Is.EqualTo(new[] { "2", "3", "4" }));
             Assert.That(rows.Select(e => e[1]), Has.All.InstanceOf<DateTime>());
 
-            var join = new DbSelectQuery
+            var join = new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "salesorder", Joins = { new DbJoin { JoinId = 0, Table = "salesorder", FromColumn = C("createddate"), ToColumnName = "createddate" } } },
+                Source = new ConnectorRowSource { Table = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = C("createddate"), ToColumnName = "createddate" } } },
                 Columns = { C("id"), C("createddate"), C("id", 0) },
             };
             Assert.That((await Connector.SelectAsync(join)).Rows.Select(e => ((string)e[0]!, (string)e[2]!)), Is.EqualTo(new[] { ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4") }));
@@ -157,16 +157,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 取引の日時の軸で行を選ぶ集計(DateBucket? bucket)
         {
             //行を選ぶ集計の結合の条件に、日時の軸の式が外と中で 2 回出る (実物で通ることは確認済み)
-            DbAggregateQuery Query(int? limit) => new()
+            ConnectorAggregateQuery Query(int? limit) => new()
             {
-                Source = new DbRowSource { Table = "salesorder" },
-                Groups = { new DbAggregateGroup { Column = C("createddate"), Bucket = bucket } },
-                Measures = { new DbAggregateMeasure { Function = AggregateFunction.Count } },
-                OrderBy = { new DbGroupValueOrder { GroupIndex = 0, IsDescending = true } },
+                Source = new ConnectorRowSource { Table = "salesorder" },
+                Groups = { new ConnectorAggregateGroup { Column = C("createddate"), Bucket = bucket } },
+                Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
+                OrderBy = { new ConnectorGroupValueOrder { GroupIndex = 0, IsDescending = true } },
                 Limit = limit,
             };
             var query = Query(null);
-            ((DbGroupValueOrder)query.OrderBy[0]).IsDescending = false;
+            ((ConnectorGroupValueOrder)query.OrderBy[0]).IsDescending = false;
             //作成日時の新しいほうから 2 つの軸の値の行だけ
             query.WithinGroupsOf = Query(2);
             var result = await Connector.AggregateAsync(query);

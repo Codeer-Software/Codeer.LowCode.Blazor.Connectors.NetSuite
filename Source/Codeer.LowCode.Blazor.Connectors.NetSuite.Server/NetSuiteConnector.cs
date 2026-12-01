@@ -1,4 +1,4 @@
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DataIO.Db.Definition;
 using System.Globalization;
 using System.Text.Json;
@@ -68,7 +68,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         // ---------------------------------------------------------------- 読み出し
 
-        public async Task<DbSelectResult> SelectAsync(DbSelectQuery query)
+        public async Task<ConnectorSelectResult> SelectAsync(ConnectorSelectQuery query)
         {
             var definitions = GetDefinitions();
             var select = SuiteQlBuilder.Select(query, definitions.Get);
@@ -76,14 +76,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var rows = items.Select(e => ToRow(select, e)).ToList();
             if (select.Sublists.Count != 0) await ReadSublistsAsync(select, items, rows);
             if (select.Attachments.Count != 0) await ReadAttachmentsAsync(select, items, rows);
-            var result = new DbSelectResult { Rows = rows };
+            var result = new ConnectorSelectResult { Rows = rows };
             //件数は count の文で数える (SuiteQL の応答の totalResults は実物で確かめていない。Docs/03 の Q-D6)
             if (query.IncludeTotalCount) result.TotalCount = await CountCoreAsync(SuiteQlBuilder.Count(query.Source, definitions.Get));
             return result;
         }
 
         //条件に合う行の数 (コネクターの口ではない。書き込みの前の確かめに使う)
-        async Task<int> CountAsync(DbRowSource source)
+        async Task<int> CountAsync(ConnectorRowSource source)
             => await CountCoreAsync(SuiteQlBuilder.Count(source, GetDefinitions().Get));
 
         async Task<int> CountCoreAsync(SuiteQlSelect select)
@@ -96,20 +96,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 : throw new NetSuiteException($"The count query returned an unexpected result ('{text}').");
         }
 
-        public async Task<DbAggregateResult> AggregateAsync(DbAggregateQuery query)
+        public async Task<ConnectorAggregateResult> AggregateAsync(ConnectorAggregateQuery query)
         {
             var aggregate = SuiteQlBuilder.Aggregate(query, GetDefinitions().Get);
             var select = aggregate.Select;
             var items = await ReadAsync(select);
-            var result = new DbAggregateResult();
+            var result = new ConnectorAggregateResult();
             var columns = select.Columns.ToDictionary(e => e.SourceName);
             object? Get(Dictionary<string, string?> item, string name)
                 => ConvertResult(columns[name], item.TryGetValue(name, out var text) ? text : null);
             foreach (var item in items)
             {
-                result.Rows.Add(new DbAggregateRow
+                result.Rows.Add(new ConnectorAggregateRow
                 {
                     GroupValues = query.Groups.Select((_, i) => Get(item, "g" + i.ToString(CultureInfo.InvariantCulture))).ToArray(),
+                    GroupDisplayValues = query.Groups.Select((group, i) => group.DisplayColumn == null ? null : Get(item, "d" + i.ToString(CultureInfo.InvariantCulture))).ToArray(),
                     MeasureValues = query.Measures.Select((_, i) => Get(item, "m" + i.ToString(CultureInfo.InvariantCulture))).ToArray(),
                 });
             }
@@ -461,7 +462,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         // ---------------------------------------------------------------- 書き込み
 
-        public async Task<object[]> InsertAsync(DbInsertCommand command)
+        public async Task<object[]> InsertAsync(ConnectorInsertCommand command)
         {
             var definitions = GetDefinitions();
             var definition = GetWritable(definitions, command.Table);
@@ -477,7 +478,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return [id];
         }
 
-        public async Task<bool> UpdateAsync(DbUpdateCommand command)
+        public async Task<bool> UpdateAsync(ConnectorUpdateCommand command)
         {
             var definitions = GetDefinitions();
             var definition = GetWritable(definitions, command.Table);
@@ -515,7 +516,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return true;
         }
 
-        public async Task DeleteAsync(DbDeleteCommand command)
+        public async Task DeleteAsync(ConnectorDeleteCommand command)
         {
             var definition = GetWritable(GetDefinitions(), command.Table);
             await _connection.DeleteRecordAsync(definition.Name, GetId(command.Key));
@@ -533,24 +534,24 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         //Id のほかに条件 (楽観ロック・論理削除など) が付いた書き込みは、条件に合う行があるかを先に読んで確かめる。
         //確かめてから書くまでの間に別の更新が入ることは防げない (NetSuite の REST に条件つきの更新は無い)
-        async Task<bool> ExistsAsync(DbUpdateCommand command)
+        async Task<bool> ExistsAsync(ConnectorUpdateCommand command)
         {
             //条件の形は本体の約束に合わせる (and の直下に and を置かない・子 1 つなら包まない)。キーの値は null にならない
-            var conditions = new List<DbCondition>();
+            var conditions = new List<ConnectorCondition>();
             foreach (var key in command.Key) conditions.Add(Equal(key));
             if (command.ExpectedVersion != null) conditions.Add(Equal(command.ExpectedVersion));
-            if (command.Where is DbAndCondition and) conditions.AddRange(and.Conditions);
+            if (command.Where is ConnectorAndCondition and) conditions.AddRange(and.Conditions);
             else if (command.Where != null) conditions.Add(command.Where);
-            return 0 < await CountAsync(new DbRowSource { Table = command.Table, Where = conditions.Count == 1 ? conditions[0] : new DbAndCondition { Conditions = conditions } });
+            return 0 < await CountAsync(new ConnectorRowSource { Table = command.Table, Where = conditions.Count == 1 ? conditions[0] : new ConnectorAndCondition { Conditions = conditions } });
         }
 
         //値が null なら「列が空」(楽観ロックの版)
-        static DbCondition Equal(DbColumnValue value)
+        static ConnectorCondition Equal(ConnectorColumnValue value)
             => value.Value == null
-                ? new DbIsNullCondition { Column = new DbColumnRef { Name = value.ColumnName } }
-                : new DbCompareCondition { Column = new DbColumnRef { Name = value.ColumnName }, Comparison = DbComparison.Equal, Value = value.Value };
+                ? new ConnectorIsNullCondition { Column = new ConnectorColumnRef { Name = value.ColumnName } }
+                : new ConnectorCompareCondition { Column = new ConnectorColumnRef { Name = value.ColumnName }, Comparison = ConnectorComparison.Equal, Value = value.Value };
 
-        static string GetId(List<DbColumnValue> key)
+        static string GetId(List<ConnectorColumnValue> key)
         {
             if (key.Count != 1 || !string.Equals(key[0].ColumnName, "id", StringComparison.OrdinalIgnoreCase))
                 throw new NetSuiteException("A record of a NetSuite data source can only be written by its internal ID (bind the Id field to the column 'id').");

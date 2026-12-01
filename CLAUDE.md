@@ -23,7 +23,7 @@ Source/
 │   ├── NetSuiteMetadataFile.cs        # メタ情報のファイル (デザインのサーバー専用ファイル) の書き出しと読み込み。FromProject / FromDeployedDesign / UpdateAsync
 │   ├── NetSuiteConnectionSettings.cs  # ConnectionString "Provider=NetSuite;..." の読み取り
 │   ├── NetSuiteRecordDefinition.cs    # REST メタデータ (JSON Schema) → 列の定義
-│   ├── SuiteQlBuilder.cs              # 本体の問い合わせの部品 (DbSelectQuery / DbRowSource / DbAggregateQuery) → SuiteQL の文
+│   ├── SuiteQlBuilder.cs              # 本体の問い合わせの部品 (ConnectorSelectQuery / ConnectorRowSource / ConnectorAggregateQuery) → SuiteQL の文
 │   ├── SuiteQl.cs                     # SuiteQL の値の書き方・取引の種別・符号が逆の列・主の行の列などの対応表
 │   ├── NetSuiteSublistJson.cs         # 明細の列の値 (行の JSON 配列) と REST の明細の本文の変換・更新の差分
 │   ├── NetSuiteAttachments.cs         # 添付の列 (files) の値の解釈 (足す base64 / 外す deleted)・読んだファイルの JSON・ダウンロードの入口 (GetAttachmentAsync)
@@ -114,8 +114,8 @@ dotnet test Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest --no-build
 
 ## 設計: 本体のコネクターの口に NetSuite をつなぐ
 
-本体の `IDataSourceConnector` (core の `DataIO/Db/Connectors/`) を実装する。本体はモジュールのデータソースがコネクターの受け持ちなら、SQL の代わりに
-読み出し・件数・集計・書き込みの部品 (`DbSelectQuery` / `DbRowSource` / `DbAggregateQuery` / `DbInsertCommand` など) を組んでコネクターに渡す。
+本体の `IDataSourceConnector` (core の `DataIO/Connectors/`) を実装する。本体はモジュールのデータソースがコネクターの受け持ちなら、SQL の代わりに
+読み出し・件数・集計・書き込みの部品 (`ConnectorSelectQuery` / `ConnectorRowSource` / `ConnectorAggregateQuery` / `ConnectorInsertCommand` など) を組んでコネクターに渡す。
 ホストは `new ConnectorDbAccessor(dbAccessor, connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray())` で DbAccessor を包む (デザイナは `NetSuiteDesignerInitializer.CreateDbAccessor`)。
 
 ```
@@ -138,20 +138,20 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 | 本体の部品 | NetSuite |
 |---|---|
-| `SelectAsync(DbSelectQuery)` | SuiteQL。`Limit` / `Offset` は URL の limit / offset へ・日付と日時の列は `TO_CHAR` で決まった形に・並びの最後にいつも `主表.id` (明細の表は `主表.uniquekey`。並びに既にあれば足さない。Limit の有無によらない)。`IncludeTotalCount` なら同じ呼び出しの中で下の count の文も送って `TotalCount` に入れる (応答の `totalResults` は実物で確かめていない。`Docs/03` の Q-D6) |
+| `SelectAsync(ConnectorSelectQuery)` | SuiteQL。`Limit` / `Offset` は URL の limit / offset へ・日付と日時の列は `TO_CHAR` で決まった形に・並びの最後にいつも `主表.id` (明細の表は `主表.uniquekey`。並びに既にあれば足さない。Limit の有無によらない)。`IncludeTotalCount` なら同じ呼び出しの中で下の count の文も送って `TotalCount` に入れる (応答の `totalResults` は実物で確かめていない。`Docs/03` の Q-D6) |
 | (件数) | 口には無い (本体は `IncludeTotalCount`)。内部の `CountAsync` (private) が `select count(*)` の SuiteQL で数える (件数つきの読み出し・書き込みの前の確かめ)。応答が空・数でなければ 0 と読まずに `NetSuiteException` |
-| `AggregateAsync(DbAggregateQuery)` | 集計の SuiteQL (下記の集計の並び・時差) |
-| `InsertAsync(DbInsertCommand)` | `POST record/v1/t` (REST の URL の t はメタ情報の名前。来た表の名前は大文字・小文字が違うことがある。`GetTableDefinitionAsync` は来た名前で定義を返す)。Location の末尾が Id (Id の列は `id` だけ) |
-| `UpdateAsync(DbUpdateCommand)` | `PATCH record/v1/t/{id}`。版・条件 (`ExpectedVersion` / `Where`。本体が付けるのは楽観ロックの版と論理削除のモジュールの「削除済みでない」だけ) があれば先に件数で確かめる (版の値が null なら `is null`)。書けたかを bool で返す |
-| `DeleteAsync(DbDeleteCommand)` | `DELETE record/v1/t/{id}` (本体は Id だけを渡す) |
+| `AggregateAsync(ConnectorAggregateQuery)` | 集計の SuiteQL (下記の集計の並び・時差) |
+| `InsertAsync(ConnectorInsertCommand)` | `POST record/v1/t` (REST の URL の t はメタ情報の名前。来た表の名前は大文字・小文字が違うことがある。`GetTableDefinitionAsync` は来た名前で定義を返す)。Location の末尾が Id (Id の列は `id` だけ) |
+| `UpdateAsync(ConnectorUpdateCommand)` | `PATCH record/v1/t/{id}`。版・条件 (`ExpectedVersion` / `Where`。本体が付けるのは楽観ロックの版と論理削除のモジュールの「削除済みでない」だけ) があれば先に件数で確かめる (版の値が null なら `is null`)。書けたかを bool で返す |
+| `DeleteAsync(ConnectorDeleteCommand)` | `DELETE record/v1/t/{id}` (本体は Id だけを渡す) |
 
 - パラメータ: 文字は `?` + `params` (値はすべて JSON の文字列)。数値・真偽 (`'T'` / `'F'`)・日付 (`TO_DATE(...)`) は決まった書式のリテラルにして埋める
-  (利用者の文字列は埋めない)。部分一致 (`DbContainsCondition`) は `like ? escape '\'` (`IsNot` なら `not like`) で、`%` と `_` を `\` で逃がす
-- 条件: 否定は本体が葉まで畳んで渡す (not の節は無い・and / or の子は空にならない)。葉はそのまま `in` / `not in`・`is null` / `is not null` (`DbIsNullCondition`)・`exists` / `not exists`。
+  (利用者の文字列は埋めない)。部分一致 (`ConnectorContainsCondition`) は `like ? escape '\'` (`IsNot` なら `not like`) で、`%` と `_` を `\` で逃がす
+- 条件: 否定は本体が葉まで畳んで渡す (not の節は無い・and / or の子は空にならない)。葉はそのまま `in` / `not in`・`is null` / `is not null` (`ConnectorIsNullCondition`)・`exists` / `not exists`。
   比較・In・部分一致の値は null にならず、列が空の行は否定でも合わない約束なので、SuiteQL の「空との比較は偽」のまま書く。
-  定数は本体が畳むので、来るのは Where の根の `DbNoRowsCondition` (= `1=0`) だけ (全部の行は Where が null)
+  定数は本体が畳むので、来るのは Where の根の `ConnectorNoRowsCondition` (= `1=0`) だけ (全部の行は Where が null)
 - 表は、どの階層 (副問い合わせ・結合) でもメタ情報のファイルにあるもの (レコードと取引の明細の表) だけ。無ければ要求を送らずに `NetSuiteException` (`NotFound`。メタ情報の更新・デザインの配り直しを案内)
-- 結果: SuiteQL は値を文字列で返し、null の列を省く (行は名前がキー)。select の項目は読む列の番号の別名 (`c0, c1, ...`) にし、その番号で `DbSelectQuery.Columns` の順の配列に置く (列の種類に合わせた型)
+- 結果: SuiteQL は値を文字列で返し、null の列を省く (行は名前がキー)。select の項目は読む列の番号の別名 (`c0, c1, ...`) にし、その番号で `ConnectorSelectQuery.Columns` の順の配列に置く (列の種類に合わせた型)
 - 取引のレコード (salesorder など): from / join の表を `(select nsh.<使う列>, ... from transaction nsh where nsh.type = '<種別>') <別名>` に置き換える
   (列は文の中で使われているものだけ。`select *` の派生表は実物で一部の列を外から読むと 500 になる)。
   ヘッダの部門 (department) と場所 (location) は `transaction` でなく取引の主の行 (`transactionline` の `mainline = 'T'`。取引に 1 行) が値を持つので、
@@ -167,11 +167,11 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - 符号: SuiteQL の値が REST と逆になると実物で確かめた列は `(- 別名.列)` にして読む (select・条件・並び・集計で同じ式 = 一覧・詳細・集計で値が揃う)。
   明細の表は `_reversedLineColumns` (受注・請求書・見積・商談の quantity / amount / grossamt / tax1amt)、ヘッダは `_reversedHeaderColumns` (仕入請求・クレジットメモの total / taxtotal)。
   発注のヘッダの合計は取引によって同じものと逆のものがあり、決まりが分からないのでそのまま返す
-- 集計の並び: 本体が段 (`DbAggregateOrder` の派生) に分けて渡すので、順に select の項目の番号で並べる
+- 集計の並び: 本体が段 (`ConnectorAggregateOrder` の派生) に分けて渡すので、順に select の項目の番号で並べる
   (SuiteQL は集計の項目の別名・式での並びを受け付けない。グループの項目の別名は受け付ける)。
-  軸が空か (`DbGroupEmptyLastOrder`) = `z{i}` (`case when 軸 is null then 1 else 0 end`)・候補の順 (`DbGroupListOrder`) = `r{i}` (`case when 軸 = 値 then 位置 ... else 候補の数 end`。値は軸の列の型で来るので、数の列は数・文字の列は '文字' で書く。項目と group by に 2 度出るので ? にしない)・
-  軸の値 (`DbGroupValueOrder`) = `g{i}`・集計した値 (`DbMeasureOrder`) = `m{i}`。軸の表示名は本体が `Measures` の後ろに足す Min なので、ほかの集計の値と同じ `m{i}`
-- 結合: 本体が数と文字の結合と判定したもの (`DbJoin.CompareAsText`) は両辺を `CAST(... AS VARCHAR(255))` にして比べる (メタ情報の型では判定しない)
+  軸が空か (`ConnectorGroupEmptyLastOrder`) = `z{i}` (`case when 軸 is null then 1 else 0 end`)・候補の順 (`ConnectorGroupListOrder`) = `r{i}` (`case when 軸 = 値 then 位置 ... else 候補の数 end`。値は軸の列の型で来るので、数の列は数・文字の列は '文字' で書く。項目と group by に 2 度出るので ? にしない)・
+  軸の値 (`ConnectorGroupValueOrder`) = `g{i}`・集計した値 (`ConnectorMeasureOrder`) = `m{i}`・軸の表示名 (`ConnectorGroupDisplayOrder`) = `d{i}` (`ConnectorAggregateGroup.DisplayColumn` の列の `min(...)`。軸の値が同じ行では同じ値。結果は `GroupDisplayValues` で返す)
+- 結合: 本体が数と文字の結合と判定したもの (`ConnectorJoin.CompareAsText`) は両辺を `CAST(... AS VARCHAR(255))` にして比べる (メタ情報の型では判定しない)
 - 明細の表 (`<取引>_<明細の列>`。下記): from / join の表を
   `(select tl.<使う列>, ... from transactionline tl inner join transaction t on t.id = tl.transaction where t.type = '<種別>' and tl.mainline = 'F' and tl.taxline = 'F') <別名>` に置き換える
   (`tl.*` の派生表は実物で外から集計すると 400 / 500 になる)。
@@ -271,9 +271,9 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   補償 (失敗したら作ったレコードを消す・値を戻す) はしない (補償自体が失敗しうる・消したレコードは同じ ID で戻せない)
 - **メタ情報はファイルに一本化し、`Records` (扱うレコードの指定) は無くした** (ユーザー指示 2026-11-13)。メタ情報の更新でアカウントのレコードを全部取り込む (遅くてよい)。
   対応表に無い取引は SuiteQL で読めないので出さない
-- **`DataSourceType` は `Oracle` と書かせる。** 本体の enum に NetSuite を足さない (本体のコネクターの経路は種別を見ないので、値は何でも動く。設定例を 1 つに揃えるために決めている)。日時の列の SaveAsUtc の既定オンは種別に頼らない (表の定義の `IsUtcInstant`。RawDbTypeName は `DATETIME`)。種別を見るのはデザイナの SQL 向けの機能 (DDL・AI の SQL・QueryField の型・SQL の実行) だけで、コネクターのデータソースでは使わない
+- **`DataSourceType` は `Connector` と書かせる** (本体の enum の「SQL の DB ではないデータソース」。2026-12-01 ユーザー指示で本体に新設。それまでは `Oracle` と書かせていた)。本体の enum に NetSuite という値は足さない (どのコネクターも `Connector`。NetSuite かどうかは `ConnectionString` の `Provider=NetSuite;`)。`ConnectorDbAccessor` はコネクターのデータソースを SQL のデータソースとして返さない (`GetDataSource` は null)。日時の列の SaveAsUtc の既定オンは種別に頼らない (表の定義の `IsUtcInstant`。RawDbTypeName は `DATETIME`)。種別を見るのはデザイナの SQL 向けの機能 (DDL・AI の SQL・QueryField の型・SQL の実行) だけで、コネクターのデータソースでは使わない
 - **モジュールの Id は常に internal ID。** 外部 ID を鍵にした Upsert は提供しない
-- **集計は DB のモジュールと同じに動かす** (本体の集計の部品 `DbAggregateQuery` を SuiteQL にする)
+- **集計は DB のモジュールと同じに動かす** (本体の集計の部品 `ConnectorAggregateQuery` を SuiteQL にする)
 - **OptimisticLockingField は対象外。** REST に条件つきの更新が無い。コネクターに来る削除は Id だけ、更新に付く条件は版と「削除済みでない」だけで、条件があれば先に読んで確かめるだけ (確かめてから書くまでの間は防げない)。
   データの書き込み条件 (DataWriteCondition) は本体が保存の前にレコードを読んで確かめる (同じく、確かめてから書くまでの間は防げない)
 - **デザイナも Web アプリもメタ情報をファイルから読む** (ユーザー指示 2026-11-13)。プロジェクトのサーバー専用ファイル `ServerFiles/netsuite.<データソース名>.metadata.json` (`NetSuiteMetadataFile`)。

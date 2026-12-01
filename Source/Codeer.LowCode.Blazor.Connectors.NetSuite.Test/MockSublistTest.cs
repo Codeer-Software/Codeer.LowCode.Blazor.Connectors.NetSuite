@@ -3,7 +3,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -231,9 +231,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             };
         }
 
-        async Task<List<object?[]>> ReadOrder1ItemsAsync() => (await Connector.SelectAsync(new DbSelectQuery
+        async Task<List<object?[]>> ReadOrder1ItemsAsync() => (await Connector.SelectAsync(new ConnectorSelectQuery
         {
-            Source = new DbRowSource { Table = "salesorder", Where = new DbCompareCondition { Column = Column("id"), Comparison = DbComparison.Equal, Value = "1" } },
+            Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "1" } },
             Columns = { Column("item") },
         })).Rows;
 
@@ -331,14 +331,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
 
-        static DbColumnRef Column(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
+        static ConnectorColumnRef Column(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
 
         [Test]
         public async Task 明細の列だけを読むときもidを足して読み結果には返さない()
         {
-            var rows = (await Connector.SelectAsync(new DbSelectQuery
+            var rows = (await Connector.SelectAsync(new ConnectorSelectQuery
             {
-                Source = new DbRowSource { Table = "salesorder", Where = new DbCompareCondition { Column = Column("id"), Comparison = DbComparison.Equal, Value = "2" } },
+                Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "2" } },
                 Columns = { Column("item") },
             })).Rows;
 
@@ -360,12 +360,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var item = Column("item");
             AsyncTestDelegate read = usage switch
             {
-                "where" => () => Connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "salesorder", Where = new DbContainsCondition { Column = item, Text = "x" } }, Columns = { id } }),
-                "order" => () => Connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "salesorder" }, Columns = { id }, OrderBy = { new DbColumnOrder { Column = item } } }),
-                "aggregate" => () => Connector.AggregateAsync(new DbAggregateQuery { Source = new DbRowSource { Table = "salesorder" }, Measures = { new DbAggregateMeasure { Function = AggregateFunction.Max, Column = item } } }),
-                _ => () => Connector.SelectAsync(new DbSelectQuery
+                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorContainsCondition { Column = item, Text = "x" } }, Columns = { id } }),
+                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = item } } }),
+                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = item } } }),
+                _ => () => Connector.SelectAsync(new ConnectorSelectQuery
                 {
-                    Source = new DbRowSource { Table = "customer", Joins = { new DbJoin { JoinId = 0, Table = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
+                    Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
                     Columns = { Column("id"), Column("item", 0) },
                 }),
             };

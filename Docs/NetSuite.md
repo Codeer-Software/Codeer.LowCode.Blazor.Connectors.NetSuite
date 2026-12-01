@@ -44,14 +44,14 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
   "DataSources": [
     {
       "Name": "NetSuite",
-      "DataSourceType": "Oracle",
+      "DataSourceType": "Connector",
       "ConnectionString": "Provider=NetSuite;ServiceUrl=https://1234567.suitetalk.api.netsuite.com;ClientId=xxxxxxxx;CertificateId=xxxxxxxx;PrivateKeyPath=C:\\keys\\netsuite.pem"
     }
   ]
 }
 ```
 
-`DataSourceType` は `Oracle` にします。
+`DataSourceType` は `Connector` (DB ではないデータソース) にします。
 
 | キー | 必須 | 内容 |
 |---|---|---|
@@ -90,7 +90,7 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 
 DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
 var metadataFile = NetSuiteMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);

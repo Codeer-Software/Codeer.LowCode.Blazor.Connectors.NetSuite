@@ -44,7 +44,7 @@ dotnet run --project Source/NetSuite.Mock -- --urls http://localhost:5090 --data
 ```json
 {
   "Name": "NetSuite",
-  "DataSourceType": "Oracle",
+  "DataSourceType": "Connector",
   "ConnectionString": "Provider=NetSuite;ServiceUrl=http://localhost:5080;ClientId=mock-client;CertificateId=mock-cert;PrivateKeyPath=C:\\...\\mock-key.pem"
 }
 ```

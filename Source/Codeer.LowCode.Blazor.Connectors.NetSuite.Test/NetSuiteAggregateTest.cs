@@ -234,8 +234,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             Respond(new()
             {
-                Row(("g0", "3"), ("z0", "0"), ("m0", "2"), ("m1", "Acme"), ("n", "2")),
-                Row(("g0", "7"), ("z0", "0"), ("m0", "1"), ("m1", "Beta"), ("n", "1")),
+                Row(("g0", "3"), ("z0", "0"), ("m0", "2"), ("d0", "Acme"), ("n", "2")),
+                Row(("g0", "7"), ("z0", "0"), ("m0", "1"), ("d0", "Beta"), ("n", "1")),
                 Row(("z0", "1"), ("m0", "4"), ("n", "4")),
             });
 
@@ -244,7 +244,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var g = "a0.custrecord_customer";
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo(
                 //表示名は本体が足した集計の値 (表示名の列の Min) で、利用者の値の後ろ
-                $"select {g} as g0, {NullFlag(g)} as z0, count(*) as m0, min(a1.companyname) as m1, count(*) as n" +
+                $"select {g} as g0, {NullFlag(g)} as z0, count(*) as m0, min(a1.companyname) as d0, count(*) as n" +
                 $" from customrecord_deal a0 {CustomerJoin} group by {g}, {NullFlag(g)} order by 2, 4, 1"));
 
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(new object?[] { "3", "7", null }));
@@ -420,7 +420,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         const string SumByCustomerSelect =
             "select a0.custrecord_customer as g0, case when a0.custrecord_customer is null then 1 else 0 end as z0," +
-            " count(*) as m0, sum(a0.custrecord_amount) as m1, min(a1.companyname) as m2, count(*) as n" +
+            " count(*) as m0, sum(a0.custrecord_amount) as m1, min(a1.companyname) as d0, count(*) as n" +
             " from customrecord_deal a0 left join customer a1 on a0.custrecord_customer=a1.id" +
             " group by a0.custrecord_customer, case when a0.custrecord_customer is null then 1 else 0 end";
 
@@ -430,9 +430,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         static List<Dictionary<string, string>> CustomerRows() => new()
         {
-            Row(("g0", "3"), ("z0", "0"), ("m0", "4"), ("m1", "900"), ("m2", "Acme"), ("n", "4")),
-            Row(("g0", "7"), ("z0", "0"), ("m0", "2"), ("m1", "500.5"), ("m2", "Beta"), ("n", "2")),
-            Row(("g0", "9"), ("z0", "0"), ("m0", "1"), ("m1", "101"), ("m2", "Gamma"), ("n", "1")),
+            Row(("g0", "3"), ("z0", "0"), ("m0", "4"), ("m1", "900"), ("d0", "Acme"), ("n", "4")),
+            Row(("g0", "7"), ("z0", "0"), ("m0", "2"), ("m1", "500.5"), ("d0", "Beta"), ("n", "2")),
+            Row(("g0", "9"), ("z0", "0"), ("m0", "1"), ("m1", "101"), ("d0", "Gamma"), ("n", "1")),
         };
 
         [Test]
@@ -572,7 +572,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task WithinGroupsOfの上限は派生表の中のページング句としてSuiteQLに送らない()
         {
             //「合計の上位 2 件の得意先の行だけ」。派生表の中の上限は URL の limit にできないので ROW_NUMBER で絞る (ページング句・派生表の中の order by・ROWNUM の形は SuiteQL が断る)
-            Respond(new() { Row(("g0", "3"), ("z0", "0"), ("m0", "900"), ("m1", "Acme"), ("n", "4")) });
+            Respond(new() { Row(("g0", "3"), ("z0", "0"), ("m0", "900"), ("d0", "Acme"), ("n", "4")) });
             var condition = new AggregateCondition("Deal")
             {
                 Groups = { new ValueGroup { Variable = "Customer.Value" } },

@@ -3,7 +3,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -138,7 +138,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, name));
             Assert.That(ex!.Message, Does.Contain($"'{name}' is not in the NetSuite metadata"));
-            var query = new DbSelectQuery { Source = new DbRowSource { Table = name }, Columns = { new DbColumnRef { Name = "item" } } };
+            var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = name }, Columns = { new ConnectorColumnRef { Name = "item" } } };
             ex = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(query));
             Assert.That(ex!.Message, Does.Contain("is not in the NetSuite metadata"));
         }
@@ -397,13 +397,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("insert", TestName = "作成")]
         public void コネクターへの書き込みも読み取り専用のエラー(string kind)
         {
-            var values = new List<DbColumnValue> { new() { ColumnName = "quantity", Value = 1m } };
-            var key = new List<DbColumnValue> { new() { ColumnName = "uniquekey", Value = "1" } };
+            var values = new List<ConnectorColumnValue> { new() { ColumnName = "quantity", Value = 1m } };
+            var key = new List<ConnectorColumnValue> { new() { ColumnName = "uniquekey", Value = "1" } };
             var ex = kind switch
             {
-                "update" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new DbUpdateCommand { Table = "salesorder_item", Values = values, Key = key })),
-                "delete" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.DeleteAsync(new DbDeleteCommand { Table = "salesorder_item", Key = key })),
-                _ => Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new DbInsertCommand { Table = "salesorder_item", Values = values, IdColumnNames = { "uniquekey" } })),
+                "update" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new ConnectorUpdateCommand { Table = "salesorder_item", Values = values, Key = key })),
+                "delete" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.DeleteAsync(new ConnectorDeleteCommand { Table = "salesorder_item", Key = key })),
+                _ => Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new ConnectorInsertCommand { Table = "salesorder_item", Values = values, IdColumnNames = { "uniquekey" } })),
             };
             Assert.That(ex!.Message, Does.Contain("read-only"));
             Assert.That(ex.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));

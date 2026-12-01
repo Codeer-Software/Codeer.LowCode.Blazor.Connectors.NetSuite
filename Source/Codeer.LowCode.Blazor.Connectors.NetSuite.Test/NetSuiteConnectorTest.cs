@@ -2,7 +2,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -361,12 +361,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = new() { new() { ["cnt"] = "0" } } };
 
-            var updated = await Connector.UpdateAsync(new DbUpdateCommand
+            var updated = await Connector.UpdateAsync(new ConnectorUpdateCommand
             {
                 Table = "customer",
-                Values = { new DbColumnValue { ColumnName = "companyname", Value = "X" } },
-                Key = { new DbColumnValue { ColumnName = "id", Value = "5" } },
-                ExpectedVersion = new DbColumnValue { ColumnName = "lastmodifieddate", Value = null },
+                Values = { new ConnectorColumnValue { ColumnName = "companyname", Value = "X" } },
+                Key = { new ConnectorColumnValue { ColumnName = "id", Value = "5" } },
+                ExpectedVersion = new ConnectorColumnValue { ColumnName = "lastmodifieddate", Value = null },
             });
 
             Assert.That(updated, Is.False);
@@ -380,12 +380,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             foreach (var items in new[] { new List<Dictionary<string, string>>(), new() { new() { ["cnt"] = "x" } } })
             {
                 _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = items };
-                Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new DbUpdateCommand
+                Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new ConnectorUpdateCommand
                 {
                     Table = "customer",
-                    Values = { new DbColumnValue { ColumnName = "companyname", Value = "X" } },
-                    Key = { new DbColumnValue { ColumnName = "id", Value = "5" } },
-                    ExpectedVersion = new DbColumnValue { ColumnName = "lastmodifieddate", Value = null },
+                    Values = { new ConnectorColumnValue { ColumnName = "companyname", Value = "X" } },
+                    Key = { new ConnectorColumnValue { ColumnName = "id", Value = "5" } },
+                    ExpectedVersion = new ConnectorColumnValue { ColumnName = "lastmodifieddate", Value = null },
                 }));
                 Assert.That(_h.Fake.WriteRequests, Is.Empty);
             }
@@ -417,10 +417,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         //customer の列を読む問い合わせ (結果の列の別名は c0, c1, ...)
-        static DbSelectQuery CustomerQuery(params string[] columns) => new()
+        static ConnectorSelectQuery CustomerQuery(params string[] columns) => new()
         {
-            Source = new DbRowSource { Table = "customer" },
-            Columns = columns.Select(e => new DbColumnRef { Name = e }).ToList(),
+            Source = new ConnectorRowSource { Table = "customer" },
+            Columns = columns.Select(e => new ConnectorColumnRef { Name = e }).ToList(),
         };
 
         [TestCase(HttpStatusCode.BadRequest)]

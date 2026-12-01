@@ -2,7 +2,7 @@ using NetSuite.Mock;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DataIO.Db.Definition;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -309,22 +309,22 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customrecord_sample"));
             var connector = h.Accessor.GetConnector(TestConnections.DataSourceName)!;
-            var id = new DbColumnRef { Name = "id" };
-            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "customrecord_sample" }, Columns = { id } }));
-            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new DbSelectQuery { Source = new DbRowSource { Table = "customrecord_sample" }, Columns = { id }, IncludeTotalCount = true }));
-            Assert.ThrowsAsync<NetSuiteException>(() => connector.InsertAsync(new DbInsertCommand
+            var id = new ConnectorColumnRef { Name = "id" };
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "customrecord_sample" }, Columns = { id } }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "customrecord_sample" }, Columns = { id }, IncludeTotalCount = true }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.InsertAsync(new ConnectorInsertCommand
             {
                 Table = "customrecord_sample",
-                Values = { new DbColumnValue { ColumnName = "name", Value = "x" } },
+                Values = { new ConnectorColumnValue { ColumnName = "name", Value = "x" } },
                 IdColumnNames = { "id" },
             }));
-            Assert.ThrowsAsync<NetSuiteException>(() => connector.UpdateAsync(new DbUpdateCommand
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.UpdateAsync(new ConnectorUpdateCommand
             {
                 Table = "customrecord_sample",
-                Values = { new DbColumnValue { ColumnName = "name", Value = "x" } },
-                Key = { new DbColumnValue { ColumnName = "id", Value = "1" } },
+                Values = { new ConnectorColumnValue { ColumnName = "name", Value = "x" } },
+                Key = { new ConnectorColumnValue { ColumnName = "id", Value = "1" } },
             }));
-            Assert.ThrowsAsync<NetSuiteException>(() => connector.DeleteAsync(new DbDeleteCommand { Table = "customrecord_sample", Key = { new DbColumnValue { ColumnName = "id", Value = "1" } } }));
+            Assert.ThrowsAsync<NetSuiteException>(() => connector.DeleteAsync(new ConnectorDeleteCommand { Table = "customrecord_sample", Key = { new ConnectorColumnValue { ColumnName = "id", Value = "1" } } }));
             Assert.That(h.Recorder.Requests, Is.Empty);
         }
 

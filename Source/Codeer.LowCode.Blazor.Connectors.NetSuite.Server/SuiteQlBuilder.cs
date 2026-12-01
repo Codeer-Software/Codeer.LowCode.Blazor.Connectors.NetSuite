@@ -1,4 +1,4 @@
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository.Match;
 using System.Globalization;
 using System.Text;
@@ -16,7 +16,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     }
 
     /// <summary>
-    /// 本体の問い合わせ (<see cref="DbSelectQuery"/> / <see cref="DbAggregateQuery"/>) を SuiteQL の文にする。
+    /// 本体の問い合わせ (<see cref="ConnectorSelectQuery"/> / <see cref="ConnectorAggregateQuery"/>) を SuiteQL の文にする。
     /// 読む表は定義 (メタ情報のファイル) にあるものだけ。列は 別名.列 で書き、値が REST と同じ意味になる式にする:
     /// 日時の列は SYS_EXTRACT_UTC (UTC に直す。値・列との比較・空の判定・In・並び・結合は生の列)・符号が逆の列は (- 列)。取引のレコードと明細の表は transaction / transactionline の派生表にする。
     /// </summary>
@@ -33,7 +33,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         {
             public string Table { get; init; } = string.Empty;
             public string Alias { get; init; } = string.Empty;
-            public List<(DbJoin Join, string Alias)> Joins { get; } = new();
+            public List<(ConnectorJoin Join, string Alias)> Joins { get; } = new();
             /// <summary>別名ごとの、文の中で使う列 (派生表に並べる列)。</summary>
             public Dictionary<string, List<string>> Used { get; } = new(StringComparer.OrdinalIgnoreCase);
             public Scope? Outer { get; init; }
@@ -42,7 +42,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         // ---------------------------------------------------------------- 読み出し
 
         /// <param name="getDefinition">表 (レコード・明細の表) の定義。無い表はエラーにする。</param>
-        internal static SuiteQlSelect Select(DbSelectQuery query, Func<string, NetSuiteRecordDefinition> getDefinition)
+        internal static SuiteQlSelect Select(ConnectorSelectQuery query, Func<string, NetSuiteRecordDefinition> getDefinition)
         {
             var builder = new SuiteQlBuilder(getDefinition);
             var scope = builder.CreateScope(query.Source, null);
@@ -110,7 +110,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         /// <summary>条件に合う行の数 (列 cnt)。</summary>
-        internal static SuiteQlSelect Count(DbRowSource source, Func<string, NetSuiteRecordDefinition> getDefinition)
+        internal static SuiteQlSelect Count(ConnectorRowSource source, Func<string, NetSuiteRecordDefinition> getDefinition)
         {
             var builder = new SuiteQlBuilder(getDefinition);
             var scope = builder.CreateScope(source, null);
@@ -130,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         // ---------------------------------------------------------------- 集計
 
-        internal static SuiteQlAggregate Aggregate(DbAggregateQuery query, Func<string, NetSuiteRecordDefinition> getDefinition)
+        internal static SuiteQlAggregate Aggregate(ConnectorAggregateQuery query, Func<string, NetSuiteRecordDefinition> getDefinition)
         {
             var builder = new SuiteQlBuilder(getDefinition);
             var parameters = new List<string>();
@@ -160,7 +160,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         //軸の式 (区切りがあれば丸めたもの)
-        string GroupExpression(Scope scope, DbAggregateGroup group)
+        string GroupExpression(Scope scope, ConnectorAggregateGroup group)
         {
             var (alias, table, field) = Resolve(scope, group.Column);
             var expression = Expression(alias, table, field);
@@ -168,7 +168,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         /// <param name="asSubquery">行を選ぶ集計として結合する文 (軸は式のまま返す・上限は ROW_NUMBER)。</param>
-        AggregateParts BuildAggregate(DbAggregateQuery query, bool asSubquery, List<string> parameters)
+        AggregateParts BuildAggregate(ConnectorAggregateQuery query, bool asSubquery, List<string> parameters)
         {
             var scope = CreateScope(query.Source, null);
             var items = new List<string>();
@@ -178,8 +178,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var groupBy = new List<string>();
             //並びに使う項目の番号 (SuiteQL は集計の式の項目での並びを別名でも式でも受け付けないが、項目の番号は受け付ける)
             var groupOrdinals = new List<(int Null, int Value)>();
-            //候補の順の並び (DbGroupListOrder) の項目の番号
-            var rankOrdinals = new Dictionary<DbGroupListOrder, int>();
+            //候補の順の並び (ConnectorGroupListOrder) の項目の番号
+            var rankOrdinals = new Dictionary<ConnectorGroupListOrder, int>();
             var measureOrdinals = new List<int>();
             var measureExpressions = new List<string>();
 
@@ -206,7 +206,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 var nullOrdinal = Add(nullFlag, "z" + index, null, true);
                 groupBy.Add(nullFlag);
                 //候補の順: 並びに無い値は候補の数 (どれよりも後ろ)。候補は軸の列の型の値で、空では来ない
-                var lists = query.OrderBy.OfType<DbGroupListOrder>().Where(e => e.GroupIndex == i).ToList();
+                var lists = query.OrderBy.OfType<ConnectorGroupListOrder>().Where(e => e.GroupIndex == i).ToList();
                 for (var k = 0; k < lists.Count; k++)
                 {
                     var codes = lists[k].Values;
@@ -244,6 +244,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 }
                 measureExpressions.Add(expression);
                 measureOrdinals.Add(Add(expression, "m" + i.ToString(CultureInfo.InvariantCulture), kind, kind == null));
+            }
+            //軸の表示名 (軸の値が同じ行では同じ値なので、その列の min)。表示名の列の無い軸は 0
+            var displayOrdinals = new List<int>();
+            for (var i = 0; i < query.Groups.Count; i++)
+            {
+                if (query.Groups[i].DisplayColumn is not { } displayColumn)
+                {
+                    displayOrdinals.Add(0);
+                    continue;
+                }
+                var (alias, table, field) = Resolve(scope, displayColumn);
+                displayOrdinals.Add(Add($"min({Expression(alias, table, field)})", "d" + i.ToString(CultureInfo.InvariantCulture), field.Kind));
             }
             Add("count(*)", "n", null, true);
 
@@ -284,13 +296,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 var (ordinal, isDescending) = order switch
                 {
-                    DbMeasureOrder measure => (measure.MeasureIndex < 0 || measureOrdinals.Count <= measure.MeasureIndex
+                    ConnectorMeasureOrder measure => (measure.MeasureIndex < 0 || measureOrdinals.Count <= measure.MeasureIndex
                         ? throw new NetSuiteException("The aggregate sort refers to a value that does not exist.")
                         : measureOrdinals[measure.MeasureIndex], measure.IsDescending),
-                    DbGroupValueOrder value => (GroupOrdinal(value.GroupIndex, g => g.Value), value.IsDescending),
+                    ConnectorGroupValueOrder value => (GroupOrdinal(value.GroupIndex, g => g.Value), value.IsDescending),
+                    ConnectorGroupDisplayOrder display => (GroupOrdinal(display.GroupIndex, _ => displayOrdinals[display.GroupIndex]) is var d and not 0
+                        ? d : throw new NetSuiteException("The aggregate sort refers to a display column that does not exist."), display.IsDescending),
                     //空の印 (空なら 1) の昇順 = 空の行が後ろ
-                    DbGroupEmptyLastOrder empty => (GroupOrdinal(empty.GroupIndex, g => g.Null), false),
-                    DbGroupListOrder list => (GroupOrdinal(list.GroupIndex, _ => rankOrdinals[list]), list.IsDescending),
+                    ConnectorGroupEmptyLastOrder empty => (GroupOrdinal(empty.GroupIndex, g => g.Null), false),
+                    ConnectorGroupListOrder list => (GroupOrdinal(list.GroupIndex, _ => rankOrdinals[list]), list.IsDescending),
                     _ => throw new NetSuiteException($"This aggregate sort is not supported for a NetSuite data source ({order.GetType().Name})."),
                 };
                 orders.Add(ordinal.ToString(CultureInfo.InvariantCulture) + (isDescending ? " desc" : string.Empty));
@@ -340,46 +354,46 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         // ---------------------------------------------------------------- 条件
 
-        string Condition(Scope scope, DbCondition condition, List<string> parameters)
+        string Condition(Scope scope, ConnectorCondition condition, List<string> parameters)
         {
             switch (condition)
             {
                 //否定は本体が葉まで畳んで渡す (not の節は来ない)。and / or の子は空にならない
-                case DbAndCondition and:
+                case ConnectorAndCondition and:
                     return string.Join(" and ", and.Conditions.Select(e => "(" + Condition(scope, e, parameters) + ")"));
-                case DbOrCondition or:
+                case ConnectorOrCondition or:
                     return string.Join(" or ", or.Conditions.Select(e => "(" + Condition(scope, e, parameters) + ")"));
                 //Where の根にだけ来る
-                case DbNoRowsCondition:
+                case ConnectorNoRowsCondition:
                     return "1=0";
                 //比較・In・部分一致は列が空の行に合わない (否定でも)。SuiteQL でも空との比較は偽になるのでそのまま書く
-                case DbCompareCondition compare:
+                case ConnectorCompareCondition compare:
                     {
                         var (alias, table, field) = Resolve(scope, compare.Column);
                         return $"{ComparableExpression(alias, table, field)} {Operator(compare.Comparison)} {ValueToSql(field, compare.Value, parameters)}";
                     }
-                case DbIsNullCondition isNull:
+                case ConnectorIsNullCondition isNull:
                     return $"{ComparableExpression(scope, isNull.Column)} {(isNull.IsNot ? "is not null" : "is null")}";
-                case DbInCondition @in:
+                case ConnectorInCondition @in:
                     {
                         var (alias, table, field) = Resolve(scope, @in.Column);
                         var values = @in.Values.Select(e => ValueToSql(field, e, parameters)).ToList();
                         return $"{ComparableExpression(alias, table, field)} {(@in.IsNot ? "not in" : "in")} ({string.Join(", ", values)})";
                     }
-                case DbContainsCondition contains:
+                case ConnectorContainsCondition contains:
                     {
                         var expression = ColumnExpression(scope, contains.Column);
                         //% と _ は普通の文字 (\ で逃がす)
                         parameters.Add("%" + contains.Text.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%");
                         return $"{expression} {(contains.IsNot ? "not like" : "like")} ? escape '\\'";
                     }
-                case DbOuterColumnCondition outer:
+                case ConnectorOuterColumnCondition outer:
                     {
                         if (scope.Outer == null) throw new NetSuiteException("A condition refers to an outer query that does not exist.");
                         //列どうしの比較も生の列 (日時の SYS_EXTRACT_UTC どうしの比較は SuiteQL が断る。実物で 400)
                         return $"{ComparableExpression(scope, outer.Column)} {Operator(outer.Comparison)} {ComparableExpression(scope.Outer, outer.OuterColumn)}";
                     }
-                case DbExistsCondition exists:
+                case ConnectorExistsCondition exists:
                     {
                         var inner = CreateScope(exists.Source, scope);
                         var where = exists.Source.Where == null ? string.Empty : " where " + Condition(inner, exists.Source.Where, parameters);
@@ -395,7 +409,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         string ComparableExpression(string alias, string table, NetSuiteFieldDefinition field)
             => field.Kind == NetSuiteFieldKind.DateTime ? $"{alias}.{field.Column}" : Expression(alias, table, field);
 
-        string ComparableExpression(Scope scope, DbColumnRef column)
+        string ComparableExpression(Scope scope, ConnectorColumnRef column)
         {
             var (alias, table, field) = Resolve(scope, column);
             return ComparableExpression(alias, table, field);
@@ -418,13 +432,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return SuiteQl.ValueToSql(value, parameters);
         }
 
-        static string Operator(DbComparison comparison) => comparison switch
+        static string Operator(ConnectorComparison comparison) => comparison switch
         {
-            DbComparison.Equal => "=",
-            DbComparison.NotEqual => "<>",
-            DbComparison.LessThan => "<",
-            DbComparison.LessThanOrEqual => "<=",
-            DbComparison.GreaterThan => ">",
+            ConnectorComparison.Equal => "=",
+            ConnectorComparison.NotEqual => "<>",
+            ConnectorComparison.LessThan => "<",
+            ConnectorComparison.LessThanOrEqual => "<=",
+            ConnectorComparison.GreaterThan => ">",
             _ => ">=",
         };
 
@@ -432,7 +446,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         string NewAlias() => "a" + (_aliasCount++).ToString(CultureInfo.InvariantCulture);
 
-        Scope CreateScope(DbRowSource source, Scope? outer)
+        Scope CreateScope(ConnectorRowSource source, Scope? outer)
         {
             CheckName(source.Table);
             _getDefinition(source.Table);
@@ -447,7 +461,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         //列が属する表・別名とその項目。明細・添付の列は select で主表のものだけ (条件・並び・集計・結合には使えない)
-        (string Alias, string Table, NetSuiteFieldDefinition Field) Resolve(Scope scope, DbColumnRef column, bool allowSublist = false)
+        (string Alias, string Table, NetSuiteFieldDefinition Field) Resolve(Scope scope, ConnectorColumnRef column, bool allowSublist = false)
         {
             string alias, table;
             if (column.JoinId == null)
@@ -471,7 +485,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return (alias, table, field);
         }
 
-        string ColumnExpression(Scope scope, DbColumnRef column)
+        string ColumnExpression(Scope scope, ConnectorColumnRef column)
         {
             var (alias, table, field) = Resolve(scope, column);
             return Expression(alias, table, field);

@@ -45,7 +45,7 @@ app.Lifetime.ApplicationStarted.Register(() =>
     var dataSource = new Dictionary<string, string>
     {
         ["Name"] = "NetSuite",
-        ["DataSourceType"] = "Oracle",
+        ["DataSourceType"] = "Connector",
         ["ConnectionString"] = $"Provider=NetSuite;ServiceUrl={serviceUrl};ClientId=mock-client;CertificateId=mock-cert;PrivateKeyPath={keyPath}" +
             //添付ファイル (mock-data.json のフォルダと保存検索)
             ";AttachmentFolderId=100;AttachmentSavedSearchId=customsearch_clb_transaction_files;AttachmentSearchFileColumn=file_internalid;AttachmentSearchFileNameColumn=file_name;AttachmentSearchFileSizeColumn=file_documentsize;AttachmentSearchFileTypeColumn=file_filetype",

@@ -1,7 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
-using Codeer.LowCode.Blazor.DataIO.Db.Connectors;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Match;
@@ -35,17 +35,17 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
 
-        static List<DbColumnValue> Values(params (string Column, object? Value)[] values) => values.Select(e => new DbColumnValue { ColumnName = e.Column, Value = e.Value }).ToList();
+        static List<ConnectorColumnValue> Values(params (string Column, object? Value)[] values) => values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList();
 
         //コネクターへの作成・更新・削除 (本体の保存を通さずに、渡す部品を決めて確かめるとき)
         async Task<string> InsertAsync(string table, params (string Column, object? Value)[] values)
-            => (string)(await Connector.InsertAsync(new DbInsertCommand { Table = table, Values = Values(values), IdColumnNames = { "id" } })).Single()!;
+            => (string)(await Connector.InsertAsync(new ConnectorInsertCommand { Table = table, Values = Values(values), IdColumnNames = { "id" } })).Single()!;
 
         Task<bool> UpdateAsync(string table, string id, params (string Column, object? Value)[] values)
-            => Connector.UpdateAsync(new DbUpdateCommand { Table = table, Values = Values(values), Key = Values(("id", id)) });
+            => Connector.UpdateAsync(new ConnectorUpdateCommand { Table = table, Values = Values(values), Key = Values(("id", id)) });
 
         Task DeleteAsync(string table, string id)
-            => Connector.DeleteAsync(new DbDeleteCommand { Table = table, Key = Values(("id", id)) });
+            => Connector.DeleteAsync(new ConnectorDeleteCommand { Table = table, Key = Values(("id", id)) });
 
         static T? Field<T>(ModuleData data, string name) where T : FieldDataBase
             => data.Fields.TryGetValue(name, out var value) ? (T)value : null;
