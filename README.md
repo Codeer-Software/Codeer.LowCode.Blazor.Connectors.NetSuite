@@ -59,6 +59,8 @@ var file = await NetSuiteAttachments.GetAttachmentAsync(dbAccess, moduleDataIO, 
 一覧には、ファイルの列を持つ保存検索を NetSuite に 1 つ作って接続文字列に書きます。保存検索が無ければ、ファイルを足すことだけができます。
 手順と制限は [Docs/NetSuite.md](Docs/NetSuite.md) の「取引の添付ファイル」にあります。
 
+取引の添付ファイルは、実環境の NetSuite では未検証です (公開資料をもとに実装し、検証用のモックで確認しています)。
+
 設定の項目・モジュールの作り方・動きと制限は [Docs/NetSuite.md](Docs/NetSuite.md) にあります。
 
 NetSuite のアカウントが無くても、手元で動くモック (`dotnet run --project Source/NetSuite.Mock`) にアプリとデザイナをつないで試せます。使い方と、実物と違う点は [Docs/NetSuiteMock.md](Docs/NetSuiteMock.md) にあります。
