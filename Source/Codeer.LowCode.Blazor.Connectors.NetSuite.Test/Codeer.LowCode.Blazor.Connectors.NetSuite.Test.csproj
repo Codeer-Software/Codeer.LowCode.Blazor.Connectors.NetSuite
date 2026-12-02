@@ -16,9 +16,9 @@
     <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="8.0.8" />
     <!-- ログイン (Extras の LoginAccountStore) が NetSuite のユーザーモジュールを読めるかを確かめる。版は Example の Server と同じ (.Server も NetSuiteLoginProvider のために Extras.Server に依存する) -->
-    <PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.38.1-connectors.16" />
+    <PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.38.1-connectors.21" />
     <!-- コネクターを渡す DbAccessor (Harness) -->
-    <PackageReference Include="Codeer.LowCode.Blazor.DbAccess" Version="0.2.7-connectors.2" />
+    <PackageReference Include="Codeer.LowCode.Blazor.DbAccess" Version="0.2.7-connectors.3" />
   </ItemGroup>
 
   <ItemGroup>

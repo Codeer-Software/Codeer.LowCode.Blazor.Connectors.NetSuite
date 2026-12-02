@@ -28,9 +28,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.20" />
+		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.21" />
 		<!-- NetSuite のアカウントでのログイン (NetSuiteLoginProvider) が外部ログインの口 (IExternalLoginProvider) を実装するため -->
-		<PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.38.1-connectors.16" />
+		<PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.38.1-connectors.21" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -113,8 +113,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         static ConnectorColumnRef Column(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
 
         //受注の列を書き換える (本体の保存を通さずにコネクターへ)
-        Task<bool> UpdateAsync(string id, params (string Column, object? Value)[] values)
-            => Connector.UpdateAsync(new ConnectorUpdateCommand { Table = "salesorder", Values = Values(values), Key = Values(("id", id)) });
+        async Task<bool> UpdateAsync(string id, params (string Column, object? Value)[] values)
+            => (await Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = "salesorder", Values = Values(values), Key = Values(("id", id)) })).IsUpdated;
 
         Task<bool> UpdateAsync(string id, string? files) => UpdateAsync(id, ("files", files));
 
@@ -224,7 +224,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             _h.Recorder.Clear();
             var rows = (await Connector.SelectAsync(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder" },
+                Source = new ConnectorRowSource { TableName = "salesorder" },
                 Columns = { Column("memo") },
                 OrderBy = { new ConnectorColumnOrder { Column = Column("id") } },
             })).Rows;
@@ -462,7 +462,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task 親のレコードを消してもFileCabinetのファイルは消さない()
         {
             var count = _h.Mock.FileCount;
-            await Connector.DeleteAsync(new ConnectorDeleteCommand { Table = "salesorder", Key = Values(("id", "1")) });
+            await Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "salesorder", Key = Values(("id", "1")) });
             Assert.That(_h.Mock.FileCount, Is.EqualTo(count));
             Assert.That(_h.Recorder.Requests.Any(e => e.Path.Contains("/document/") || e.Path.Contains('!')), Is.False);
         }
@@ -530,9 +530,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             FailOn("!attach", () => Error(HttpStatusCode.BadRequest, "Attach refused."));
             var e = Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new ConnectorInsertCommand
             {
-                Table = "salesorder",
+                TableName = "salesorder",
                 Values = Values(("entity", "5"), ("trandate", new DateOnly(2026, 6, 1)), ("item", Line), ("files", Add("a.txt"))),
-                IdColumnNames = { "id" },
+                KeyColumnNames = { "id" },
             }));
             Assert.That(e!.RecordId, Is.EqualTo("5"));
             Assert.That(e.Message, Does.Contain("(internal ID: 5) was saved"));
@@ -551,12 +551,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var files = Column("files");
             AsyncTestDelegate read = usage switch
             {
-                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorContainsCondition { Column = files, Text = "x" } }, Columns = { id } }),
-                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = files } } }),
-                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = files } } }),
+                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorContainsCondition { Column = files, Text = "x" } }, Columns = { id } }),
+                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = files } } }),
+                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = files } } }),
                 _ => () => Connector.SelectAsync(new ConnectorSelectQuery
                 {
-                    Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
+                    Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
                     Columns = { Column("id"), Column("files", 0) },
                 }),
             };

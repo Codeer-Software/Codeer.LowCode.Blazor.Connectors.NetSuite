@@ -82,7 +82,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         static ConnectorSelectQuery Query(string table, ConnectorCondition? where, params string[] columns) => new()
         {
-            Source = new ConnectorRowSource { Table = table, Where = where },
+            Source = new ConnectorRowSource { TableName = table, Where = where },
             Columns = columns.Select(e => C(e)).ToList(),
         };
 
@@ -188,7 +188,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 件数の文には並びを付けない()
         {
-            var count = SuiteQlBuilder.Count(new ConnectorRowSource { Table = "customer", Where = Compare("isinactive", ConnectorComparison.Equal, false) }, Get);
+            var count = SuiteQlBuilder.Count(new ConnectorRowSource { TableName = "customer", Where = Compare("isinactive", ConnectorComparison.Equal, false) }, Get);
             Assert.That(count.Sql, Is.EqualTo("select count(*) as cnt from customer a0 where a0.isinactive = 'F'"));
         }
 
@@ -218,7 +218,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 IsNot = isNot,
                 Source = new ConnectorRowSource
                 {
-                    Table = "subsidiary",
+                    TableName = "subsidiary",
                     Where = new ConnectorAndCondition
                     {
                         Conditions =
@@ -247,7 +247,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //日時の SYS_EXTRACT_UTC どうしの比較は、取引の派生表で SuiteQL が断る (実物で 400)
             var (where, _) = Where(new ConnectorExistsCondition
             {
-                Source = new ConnectorRowSource { Table = "customer", Where = new ConnectorOuterColumnCondition { Column = C("lastmodifieddate"), Comparison = ConnectorComparison.GreaterThan, OuterColumn = C("lastmodifieddate") } },
+                Source = new ConnectorRowSource { TableName = "customer", Where = new ConnectorOuterColumnCondition { Column = C("lastmodifieddate"), Comparison = ConnectorComparison.GreaterThan, OuterColumn = C("lastmodifieddate") } },
             });
             Assert.That(where, Is.EqualTo("exists (select 1 from customer a1 where a1.lastmodifieddate > a0.lastmodifieddate)"));
         }
@@ -308,7 +308,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var query = new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
                 Columns = { C("subsidiary"), C("name", 0) },
             };
             var select = Select(query);
@@ -321,7 +321,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var query = new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("creditlimit"), ToColumnName = "id", CompareAsText = true } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "subsidiary", FromColumn = C("creditlimit"), ToColumnName = "id", CompareAsText = true } } },
                 Columns = { C("name", 0) },
             };
             Assert.That(Select(query).Sql, Is.EqualTo(
@@ -336,10 +336,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.Throws<NetSuiteException>(() => Select(Query("employee", null, "id")));
             Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "employee", FromColumn = C("id"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "employee", FromColumn = C("id"), ToColumnName = "id" } } },
                 Columns = { C("id") },
             }));
-            Assert.Throws<NetSuiteException>(() => Where(new ConnectorExistsCondition { Source = new ConnectorRowSource { Table = "employee" } }));
+            Assert.Throws<NetSuiteException>(() => Where(new ConnectorExistsCondition { Source = new ConnectorRowSource { TableName = "employee" } }));
         }
 
         [Test]
@@ -363,13 +363,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.Throws<NetSuiteException>(() => Select(ordered));
             Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, Table = "customer", FromColumn = C(column), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { TableName = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, TableName = "customer", FromColumn = C(column), ToColumnName = "id" } } },
                 Columns = { C("id") },
             }));
             //結合先の明細の列は読む列にもできない
             Assert.Throws<NetSuiteException>(() => Select(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = C("id"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder", FromColumn = C("id"), ToColumnName = "id" } } },
                 Columns = { C(column, 0) },
             }));
         }
@@ -396,7 +396,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 件数だけの取引の表はidだけを並べる()
         {
-            var count = SuiteQlBuilder.Count(new ConnectorRowSource { Table = "salesorder" }, Get);
+            var count = SuiteQlBuilder.Count(new ConnectorRowSource { TableName = "salesorder" }, Get);
             Assert.That(count.Sql, Is.EqualTo("select count(*) as cnt from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') a0"));
         }
 
@@ -418,7 +418,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = table },
+                Source = new ConnectorRowSource { TableName = table },
                 Groups = { new ConnectorAggregateGroup { Column = C("department") } },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
             }, Get);
@@ -456,7 +456,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var sum = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = table },
+                Source = new ConnectorRowSource { TableName = table },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
             }, Get);
             Assert.That(sum.Select.Sql, Does.StartWith("select sum((- a0.total)) as m0, "));
@@ -498,7 +498,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "invoice_item" },
+                Source = new ConnectorRowSource { TableName = "invoice_item" },
                 Groups = { new ConnectorAggregateGroup { Column = C("item") } },
                 Measures =
                 {
@@ -528,7 +528,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var select = Select(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder_item", FromColumn = C("id"), ToColumnName = "item" } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder_item", FromColumn = C("id"), ToColumnName = "item" } } },
                 Columns = { C("creditlimit"), C("amount", 0) },
             });
             Assert.That(select.Sql, Does.StartWith("select a0.creditlimit as c0, (- a1.amount) as c1 from customer a0 left join "));
@@ -541,7 +541,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
+                Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "subsidiary", FromColumn = C("subsidiary"), ToColumnName = "id" } } },
                 Groups = { new ConnectorAggregateGroup { Column = C("subsidiary") } },
                 //利用者の値 (件数) の後ろに、本体が足した表示名の Min
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count }, new ConnectorAggregateMeasure { Function = AggregateFunction.Min, Column = C("name", 0) } },
@@ -567,7 +567,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var aggregate = SuiteQlBuilder.Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder" },
+                Source = new ConnectorRowSource { TableName = "salesorder" },
                 Groups = { new ConnectorAggregateGroup { Column = C("total") } },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
                 OrderBy = { new ConnectorGroupListOrder { GroupIndex = 0, Values = { 10m, 2.5m } } },

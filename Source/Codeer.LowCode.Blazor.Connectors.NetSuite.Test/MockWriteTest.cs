@@ -39,13 +39,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         //コネクターへの作成・更新・削除 (本体の保存を通さずに、渡す部品を決めて確かめるとき)
         async Task<string> InsertAsync(string table, params (string Column, object? Value)[] values)
-            => (string)(await Connector.InsertAsync(new ConnectorInsertCommand { Table = table, Values = Values(values), IdColumnNames = { "id" } })).Single()!;
+            => (string)(await Connector.InsertAsync(new ConnectorInsertCommand { TableName = table, Values = Values(values), KeyColumnNames = { "id" } })).KeyValues.Single()!;
 
-        Task<bool> UpdateAsync(string table, string id, params (string Column, object? Value)[] values)
-            => Connector.UpdateAsync(new ConnectorUpdateCommand { Table = table, Values = Values(values), Key = Values(("id", id)) });
+        async Task<bool> UpdateAsync(string table, string id, params (string Column, object? Value)[] values)
+            => (await Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = table, Values = Values(values), Key = Values(("id", id)) })).IsUpdated;
 
         Task DeleteAsync(string table, string id)
-            => Connector.DeleteAsync(new ConnectorDeleteCommand { Table = table, Key = Values(("id", id)) });
+            => Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = table, Key = Values(("id", id)) });
 
         static T? Field<T>(ModuleData data, string name) where T : FieldDataBase
             => data.Fields.TryGetValue(name, out var value) ? (T)value : null;

@@ -462,11 +462,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         // ---------------------------------------------------------------- 書き込み
 
-        public async Task<object[]> InsertAsync(ConnectorInsertCommand command)
+        public async Task<ConnectorInsertResult> InsertAsync(ConnectorInsertCommand command)
         {
             var definitions = GetDefinitions();
-            var definition = GetWritable(definitions, command.Table);
-            if (command.IdColumnNames.Count != 1 || !string.Equals(command.IdColumnNames[0], "id", StringComparison.OrdinalIgnoreCase))
+            var definition = GetWritable(definitions, command.TableName);
+            if (command.KeyColumnNames.Count != 1 || !string.Equals(command.KeyColumnNames[0], "id", StringComparison.OrdinalIgnoreCase))
                 throw new NetSuiteException("The Id field of a NetSuite module must be bound to the column 'id'.");
             var values = command.Values.Select(e => (Column: e.ColumnName, e.Value)).ToList();
             //作成では足すファイルだけ (外す指定は見ない)。レコードの作成が成功して internal ID が決まってから、登録 → 添付
@@ -475,21 +475,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             //REST の URL はメタ情報の名前 (来た名前は大文字・小文字が違うことがある)
             var id = await _connection.CreateRecordAsync(definition.Name, body!.Json);
             if (change is { Additions.Count: > 0 }) await ApplyAttachmentsAsync(definition.Name, id, change.Additions, Array.Empty<string>());
-            return [id];
+            return new ConnectorInsertResult { KeyValues = [id] };
         }
 
-        public async Task<bool> UpdateAsync(ConnectorUpdateCommand command)
+        public async Task<ConnectorUpdateResult> UpdateAsync(ConnectorUpdateCommand command)
         {
             var definitions = GetDefinitions();
-            var definition = GetWritable(definitions, command.Table);
+            var definition = GetWritable(definitions, command.TableName);
             var id = GetId(command.Key);
             var hasOtherConditions = command.ExpectedVersion != null || command.Where != null;
-            if (hasOtherConditions && !await ExistsAsync(command)) return false;
+            if (hasOtherConditions && !await ExistsAsync(command)) return new ConnectorUpdateResult { IsUpdated = false };
 
             var values = command.Values.Select(e => (Column: e.ColumnName, e.Value)).ToList();
             var change = GetAttachmentChange(definition, values);
             var body = await CreateRecordBodyAsync(definition, values, id);
-            if (body == null) return false;
+            if (body == null) return new ConnectorUpdateResult { IsUpdated = false };
 
             //外すのは、保存の直前に保存検索で読んだ「このレコードのファイル」に ID が一致するものだけ (クライアントの ID だけでは外さない)
             var detach = new List<string>();
@@ -504,22 +504,23 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (body.IsEmpty)
             {
                 //送る項目が無くても、行があるかは確かめる (行が無ければ false)。添付だけの変更でも、無いレコードのためにファイルを登録しない
-                if (!hasOtherConditions && !await ExistsAsync(command)) return false;
+                if (!hasOtherConditions && !await ExistsAsync(command)) return new ConnectorUpdateResult { IsUpdated = false };
                 //変わった項目も明細の差も添付の変更も無ければ送らない
-                if (!hasAttachmentWork) return true;
+                if (!hasAttachmentWork) return new ConnectorUpdateResult { IsUpdated = true };
             }
             else if (!await _connection.UpdateRecordAsync(definition.Name, id, body.Json, body.Replace))
             {
-                return false;
+                return new ConnectorUpdateResult { IsUpdated = false };
             }
             if (hasAttachmentWork) await ApplyAttachmentsAsync(definition.Name, id, additions, detach);
-            return true;
+            return new ConnectorUpdateResult { IsUpdated = true };
         }
 
-        public async Task DeleteAsync(ConnectorDeleteCommand command)
+        public async Task<ConnectorDeleteResult> DeleteAsync(ConnectorDeleteCommand command)
         {
-            var definition = GetWritable(GetDefinitions(), command.Table);
+            var definition = GetWritable(GetDefinitions(), command.TableName);
             await _connection.DeleteRecordAsync(definition.Name, GetId(command.Key));
+            return new ConnectorDeleteResult();
         }
 
         //書けるのはファイルにあるレコードだけ。明細の表は読むだけ (明細の行は親のレコードの明細の列で書く)
@@ -542,7 +543,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (command.ExpectedVersion != null) conditions.Add(Equal(command.ExpectedVersion));
             if (command.Where is ConnectorAndCondition and) conditions.AddRange(and.Conditions);
             else if (command.Where != null) conditions.Add(command.Where);
-            return 0 < await CountAsync(new ConnectorRowSource { Table = command.Table, Where = conditions.Count == 1 ? conditions[0] : new ConnectorAndCondition { Conditions = conditions } });
+            return 0 < await CountAsync(new ConnectorRowSource { TableName = command.TableName, Where = conditions.Count == 1 ? conditions[0] : new ConnectorAndCondition { Conditions = conditions } });
         }
 
         //値が null なら「列が空」(楽観ロックの版)

@@ -138,7 +138,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync(name));
             Assert.That(ex!.Message, Does.Contain($"'{name}' is not in the NetSuite metadata"));
-            var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = name }, Columns = { new ConnectorColumnRef { Name = "item" } } };
+            var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = name }, Columns = { new ConnectorColumnRef { Name = "item" } } };
             ex = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(query));
             Assert.That(ex!.Message, Does.Contain("is not in the NetSuite metadata"));
         }
@@ -401,9 +401,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var key = new List<ConnectorColumnValue> { new() { ColumnName = "uniquekey", Value = "1" } };
             var ex = kind switch
             {
-                "update" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new ConnectorUpdateCommand { Table = "salesorder_item", Values = values, Key = key })),
-                "delete" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.DeleteAsync(new ConnectorDeleteCommand { Table = "salesorder_item", Key = key })),
-                _ => Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new ConnectorInsertCommand { Table = "salesorder_item", Values = values, IdColumnNames = { "uniquekey" } })),
+                "update" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = "salesorder_item", Values = values, Key = key })),
+                "delete" => Assert.ThrowsAsync<NetSuiteException>(() => Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "salesorder_item", Key = key })),
+                _ => Assert.ThrowsAsync<NetSuiteException>(() => Connector.InsertAsync(new ConnectorInsertCommand { TableName = "salesorder_item", Values = values, KeyColumnNames = { "uniquekey" } })),
             };
             Assert.That(ex!.Message, Does.Contain("read-only"));
             Assert.That(ex.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));

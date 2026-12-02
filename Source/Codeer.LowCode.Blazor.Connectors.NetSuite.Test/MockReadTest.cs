@@ -296,7 +296,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var connector = _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
             async Task<List<object?[]>> Select(int? limit, int offset) => (await connector.SelectAsync(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "customer" },
+                Source = new ConnectorRowSource { TableName = "customer" },
                 Columns = { new ConnectorColumnRef { Name = "id" } },
                 OrderBy = { new ConnectorColumnOrder { Column = new ConnectorColumnRef { Name = "id" } } },
                 Limit = limit,

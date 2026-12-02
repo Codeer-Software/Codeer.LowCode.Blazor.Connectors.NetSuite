@@ -233,7 +233,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         async Task<List<object?[]>> ReadOrder1ItemsAsync() => (await Connector.SelectAsync(new ConnectorSelectQuery
         {
-            Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "1" } },
+            Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "1" } },
             Columns = { Column("item") },
         })).Rows;
 
@@ -338,7 +338,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var rows = (await Connector.SelectAsync(new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "2" } },
+                Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "2" } },
                 Columns = { Column("item") },
             })).Rows;
 
@@ -360,12 +360,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var item = Column("item");
             AsyncTestDelegate read = usage switch
             {
-                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder", Where = new ConnectorContainsCondition { Column = item, Text = "x" } }, Columns = { id } }),
-                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = item } } }),
-                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { Table = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = item } } }),
+                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorContainsCondition { Column = item, Text = "x" } }, Columns = { id } }),
+                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = item } } }),
+                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = item } } }),
                 _ => () => Connector.SelectAsync(new ConnectorSelectQuery
                 {
-                    Source = new ConnectorRowSource { Table = "customer", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
+                    Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
                     Columns = { Column("id"), Column("item", 0) },
                 }),
             };

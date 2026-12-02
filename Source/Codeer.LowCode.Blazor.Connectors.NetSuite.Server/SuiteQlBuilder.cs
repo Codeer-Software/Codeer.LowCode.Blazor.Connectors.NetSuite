@@ -83,7 +83,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
             //何回かに分けて読んでも順序が変わらないよう、並びの最後に行を一意に指す列 (internal ID・明細の表は uniquekey) を足す
             var orders = query.OrderBy.Select(e => builder.ComparableExpression(scope, e.Column) + (e.IsDescending ? " desc" : string.Empty)).ToList();
-            var definition = getDefinition(query.Source.Table);
+            var definition = getDefinition(query.Source.TableName);
             if (definition.FindByColumn(definition.KeyColumn) != null &&
                 !query.OrderBy.Any(e => e.Column.JoinId == null && string.Equals(e.Column.Name, definition.KeyColumn, StringComparison.OrdinalIgnoreCase)))
             {
@@ -121,7 +121,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 Sql = $"select count(*) as cnt from {builder.From(scope)}{where}",
                 Parameters = parameters,
                 Columns = { CountColumn },
-                Table = getDefinition(source.Table).Name,
+                Table = getDefinition(source.TableName).Name,
                 SourceColumns = builder._sourceColumns,
             };
         }
@@ -143,7 +143,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     Parameters = parameters,
                     Limit = query.Limit,
                     Columns = parts.Columns,
-                    Table = getDefinition(query.Source.Table).Name,
+                    Table = getDefinition(query.Source.TableName).Name,
                     SourceColumns = builder._sourceColumns,
                 },
                 CountSql = parts.CountSql,
@@ -448,13 +448,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         Scope CreateScope(ConnectorRowSource source, Scope? outer)
         {
-            CheckName(source.Table);
-            _getDefinition(source.Table);
-            var scope = new Scope { Table = source.Table, Alias = NewAlias(), Outer = outer };
+            CheckName(source.TableName);
+            _getDefinition(source.TableName);
+            var scope = new Scope { Table = source.TableName, Alias = NewAlias(), Outer = outer };
             foreach (var join in source.Joins)
             {
-                CheckName(join.Table);
-                _getDefinition(join.Table);
+                CheckName(join.TableName);
+                _getDefinition(join.TableName);
                 scope.Joins.Add((join, NewAlias()));
             }
             return scope;
@@ -472,7 +472,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 var join = scope.Joins.FirstOrDefault(e => e.Join.JoinId == column.JoinId);
                 if (join.Join == null) throw new NetSuiteException($"The query refers to a joined record that does not exist ({column.JoinId}).");
-                (alias, table) = (join.Alias, join.Join.Table);
+                (alias, table) = (join.Alias, join.Join.TableName);
             }
             var field = _getDefinition(table).FindByColumn(column.Name) ?? throw new NetSuiteException($"Record type '{table}' has no field '{column.Name}'.");
             if (field.Kind is NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments)
@@ -531,9 +531,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             {
                 //結合の条件は比較なので生の列 (日時の SYS_EXTRACT_UTC どうしの比較は SuiteQL が断る)
                 var source = ComparableExpression(scope, join.FromColumn);
-                var destinationField = _getDefinition(join.Table).FindByColumn(join.ToColumnName) ?? throw new NetSuiteException($"Record type '{join.Table}' has no field '{join.ToColumnName}'.");
-                Use(scope, alias, join.Table, destinationField.Column);
-                var destination = ComparableExpression(alias, join.Table, destinationField);
+                var destinationField = _getDefinition(join.TableName).FindByColumn(join.ToColumnName) ?? throw new NetSuiteException($"Record type '{join.TableName}' has no field '{join.ToColumnName}'.");
+                Use(scope, alias, join.TableName, destinationField.Column);
+                var destination = ComparableExpression(alias, join.TableName, destinationField);
                 //数と文字の結合は両辺を文字にして比べる (本体が判定して渡す)
                 if (join.CompareAsText)
                 {
@@ -546,7 +546,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             for (var i = 0; i < scope.Joins.Count; i++)
             {
                 var (join, alias) = scope.Joins[i];
-                sb.Append($" left join {TableSource(scope, join.Table, alias)} on {ons[i]}");
+                sb.Append($" left join {TableSource(scope, join.TableName, alias)} on {ons[i]}");
             }
             return sb.ToString();
         }

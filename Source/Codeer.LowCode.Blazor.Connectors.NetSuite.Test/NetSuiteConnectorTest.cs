@@ -363,13 +363,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var updated = await Connector.UpdateAsync(new ConnectorUpdateCommand
             {
-                Table = "customer",
+                TableName = "customer",
                 Values = { new ConnectorColumnValue { ColumnName = "companyname", Value = "X" } },
                 Key = { new ConnectorColumnValue { ColumnName = "id", Value = "5" } },
                 ExpectedVersion = new ConnectorColumnValue { ColumnName = "lastmodifieddate", Value = null },
             });
 
-            Assert.That(updated, Is.False);
+            Assert.That(updated.IsUpdated, Is.False);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
             Assert.That(_h.Fake.SuiteQlCalls.Single().Q, Is.EqualTo("select count(*) as cnt from customer a0 where (a0.id = ?) and (a0.lastmodifieddate is null)"));
         }
@@ -382,7 +382,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 _h.Fake.SuiteQl = _ => new SuiteQlResult { Items = items };
                 Assert.ThrowsAsync<NetSuiteException>(() => Connector.UpdateAsync(new ConnectorUpdateCommand
                 {
-                    Table = "customer",
+                    TableName = "customer",
                     Values = { new ConnectorColumnValue { ColumnName = "companyname", Value = "X" } },
                     Key = { new ConnectorColumnValue { ColumnName = "id", Value = "5" } },
                     ExpectedVersion = new ConnectorColumnValue { ColumnName = "lastmodifieddate", Value = null },
@@ -419,7 +419,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         //customer の列を読む問い合わせ (結果の列の別名は c0, c1, ...)
         static ConnectorSelectQuery CustomerQuery(params string[] columns) => new()
         {
-            Source = new ConnectorRowSource { Table = "customer" },
+            Source = new ConnectorRowSource { TableName = "customer" },
             Columns = columns.Select(e => new ConnectorColumnRef { Name = e }).ToList(),
         };
 

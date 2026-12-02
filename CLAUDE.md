@@ -142,7 +142,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 | (件数) | 口には無い (本体は `IncludeTotalCount`)。内部の `CountAsync` (private) が `select count(*)` の SuiteQL で数える (件数つきの読み出し・書き込みの前の確かめ)。応答が空・数でなければ 0 と読まずに `NetSuiteException` |
 | `AggregateAsync(ConnectorAggregateQuery)` | 集計の SuiteQL (下記の集計の並び・時差) |
 | `InsertAsync(ConnectorInsertCommand)` | `POST record/v1/t` (REST の URL の t はメタ情報の名前。来た表の名前は大文字・小文字が違うことがある。`GetTableDefinitionAsync` は来た名前で定義を返す)。Location の末尾が Id (Id の列は `id` だけ) |
-| `UpdateAsync(ConnectorUpdateCommand)` | `PATCH record/v1/t/{id}`。版・条件 (`ExpectedVersion` / `Where`。本体が付けるのは楽観ロックの版と論理削除のモジュールの「削除済みでない」だけ) があれば先に件数で確かめる (版の値が null なら `is null`)。書けたかを bool で返す |
+| `UpdateAsync(ConnectorUpdateCommand)` | `PATCH record/v1/t/{id}`。版・条件 (`ExpectedVersion` / `Where`。本体が付けるのは楽観ロックの版と論理削除のモジュールの「削除済みでない」だけ) があれば先に件数で確かめる (版の値が null なら `is null`)。書けたかを `ConnectorUpdateResult.IsUpdated` で返す |
 | `DeleteAsync(ConnectorDeleteCommand)` | `DELETE record/v1/t/{id}` (本体は Id だけを渡す) |
 
 - パラメータ: 文字は `?` + `params` (値はすべて JSON の文字列)。数値・真偽 (`'T'` / `'F'`)・日付 (`TO_DATE(...)`) は決まった書式のリテラルにして埋める

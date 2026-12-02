@@ -56,7 +56,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         static ConnectorSelectQuery Query(string table, ConnectorCondition? where, params string[] columns) => new()
         {
-            Source = new ConnectorRowSource { Table = table, Where = where },
+            Source = new ConnectorRowSource { TableName = table, Where = where },
             Columns = columns.Select(e => C(e)).ToList(),
         };
 
@@ -86,7 +86,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var aggregate = await Connector.AggregateAsync(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder" },
+                Source = new ConnectorRowSource { TableName = "salesorder" },
                 Groups = { new ConnectorAggregateGroup { Column = C("department") } },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
                 OrderBy = { new ConnectorGroupValueOrder { GroupIndex = 0 } },
@@ -105,7 +105,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var sum = await Connector.AggregateAsync(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "vendorbill" },
+                Source = new ConnectorRowSource { TableName = "vendorbill" },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Sum, Column = C("total") } },
             });
             Assert.That(Convert.ToDecimal(sum.Rows.Single().MeasureValues[0]), Is.EqualTo(800m));
@@ -130,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             {
                 Source = new ConnectorRowSource
                 {
-                    Table = "salesorder",
+                    TableName = "salesorder",
                     Where = new ConnectorAndCondition
                     {
                         Conditions =
@@ -146,7 +146,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
             var join = new ConnectorSelectQuery
             {
-                Source = new ConnectorRowSource { Table = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, Table = "salesorder", FromColumn = C("createddate"), ToColumnName = "createddate" } } },
+                Source = new ConnectorRowSource { TableName = "salesorder", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder", FromColumn = C("createddate"), ToColumnName = "createddate" } } },
                 Columns = { C("id"), C("createddate"), C("id", 0) },
             };
             Assert.That((await Connector.SelectAsync(join)).Rows.Select(e => ((string)e[0]!, (string)e[2]!)), Is.EqualTo(new[] { ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4") }));
@@ -159,7 +159,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //行を選ぶ集計の結合の条件に、日時の軸の式が外と中で 2 回出る (実物で通ることは確認済み)
             ConnectorAggregateQuery Query(int? limit) => new()
             {
-                Source = new ConnectorRowSource { Table = "salesorder" },
+                Source = new ConnectorRowSource { TableName = "salesorder" },
                 Groups = { new ConnectorAggregateGroup { Column = C("createddate"), Bucket = bucket } },
                 Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Count } },
                 OrderBy = { new ConnectorGroupValueOrder { GroupIndex = 0, IsDescending = true } },
