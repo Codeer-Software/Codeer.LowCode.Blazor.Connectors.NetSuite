@@ -89,7 +89,7 @@ namespace LowCodeApp.Server.Jobs
         static async Task<string> FindUserIdAsync(string account)
         {
             await using var data = new DataService(string.Empty);
-            return await ServiceAccount.FindUserIdAsync(SystemConfig.Instance.ServiceAccounts, account, data.Design.DesignData, data.ModuleDbAccess);
+            return await ServiceAccount.FindUserIdAsync(SystemConfig.Instance.ServiceAccounts, account, data.Design.DesignData, data.DbAccess);
         }
 
         //デザインを読めないとき (まだ配置されていない・差し替え中) は空 (ジョブの一覧を出すところでは落とさない)

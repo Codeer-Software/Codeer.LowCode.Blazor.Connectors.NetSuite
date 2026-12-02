@@ -134,8 +134,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(result.TotalCount, Is.EqualTo(5));
             Assert.That(result.GroupCount, Is.EqualTo(1));
             Assert.That(result.IsLimited, Is.False);
-            //NetSuite のデータソースは包んだ IDbAccessor に渡らない
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            //NetSuite のデータソースで SQL の接続を開かない
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]

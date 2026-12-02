@@ -25,7 +25,7 @@
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.14" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.16" />
+    <PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.20" />
   </ItemGroup>
   <ItemGroup>
     <!-- 利用者のアプリでは PackageReference Codeer.LowCode.Blazor.Connectors.NetSuite (画面のフィールド。サーバーは Client 経由で届く) -->

@@ -34,7 +34,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task デザイナが使う定義をメタデータから作り必須の列だけnullableでない()
         {
-            var tables = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName);
+            var tables = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync();
 
             //メタ情報のファイルの全レコード (名前順・取引の明細の表は親の後ろ)
             Assert.That(tables!.Select(e => e.Name), Is.EqualTo(new[] { "customer", "customrecord_sample", "employee", "item", "salesorder", "salesorder_item", "subsidiary" }));
@@ -53,9 +53,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             //subsidiary もメタ情報で必須
             Assert.That((customer["subsidiary"].RawDbTypeName, customer["subsidiary"].IsNullable), Is.EqualTo(("REFERENCE", false)));
 
-            var one = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customrecord_sample");
+            var one = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customrecord_sample");
             Assert.That(one!.Columns.Single(e => e.Name == "custrecord_customer").RawDbTypeName, Is.EqualTo("REFERENCE"));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         // ---------------------------------------------------------------- 一覧・検索
@@ -119,7 +119,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(Field<NumberFieldData>(item, "Priority")!.Value, Is.EqualTo(row.Number("priority")));
             Assert.That(Field<DateFieldData>(item, "StartDate")!.Value, Is.EqualTo(row.Date("startDate")));
             Assert.That(Field<DateTimeFieldData>(item, "LastModified")!.Value, Is.EqualTo(row.DateTimeUtc("lastModifiedDate")));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         //SuiteQL の日時は連携用のユーザーの時刻帯 (モックの既定 +9 時間) で読み書きされる。コネクターは UTC に直して読み・比べるので、時刻帯に依らず UTC の値になる

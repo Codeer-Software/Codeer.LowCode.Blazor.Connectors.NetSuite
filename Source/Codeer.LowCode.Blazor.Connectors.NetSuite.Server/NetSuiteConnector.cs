@@ -7,7 +7,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 {
     /// <summary>
     /// NetSuite のデータソース 1 つを受け持つコネクター。本体が渡す問い合わせを、読み出し・集計は SuiteQL に、作成・更新・削除は REST のレコード操作にする。
-    /// ホストは本体の ConnectorDbAccessor に渡す: <c>new ConnectorDbAccessor(dbAccessor, connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray())</c>。
+    /// ホストは DbAccessor の Connectors に渡す: <c>new DbAccessor(dataSources) { Connectors = connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray() }</c>。
     /// NetSuite への書き込みはトランザクションに入らない (1 件ごとに確定し、ロールバックで戻らない)。
     /// </summary>
     public class NetSuiteConnector : IDataSourceConnector

@@ -34,7 +34,7 @@ namespace LowCodeApp.Server.Controllers
             {
                 ModuleDataIO = _dataService.ModuleDataIO,
                 DesignData = _dataService.Design.DesignData,
-                DbAccess = _dataService.ModuleDbAccess,
+                DbAccess = _dataService.DbAccess,
                 UserId = await _dataService.GetCurrentUserIdAsync(),
                 Logger = _logger,
             });

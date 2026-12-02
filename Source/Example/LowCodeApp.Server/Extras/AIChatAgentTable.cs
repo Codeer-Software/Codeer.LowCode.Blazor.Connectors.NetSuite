@@ -63,7 +63,7 @@ namespace LowCodeApp.Server.Extras
                 userId =>
                 {
                     var dataService = new DataService(userId);
-                    return Task.FromResult(new ModuleDataAccessScope(dataService.ModuleDataIO, dataService, dataService.ModuleDbAccess));
+                    return Task.FromResult(new ModuleDataAccessScope(dataService.ModuleDataIO, dataService, dataService.DbAccess));
                 },
                 () => AppDesign.Store.GetDesignData(),
                 folder => AIChatDocument.ReadResources(config.DesignFileDirectory, folder),

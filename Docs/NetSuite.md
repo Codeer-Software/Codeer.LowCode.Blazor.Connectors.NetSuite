@@ -86,22 +86,23 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
 
 ### アプリ (サーバー)
 
-`ModuleDataIO` に渡す `IDbAccessor` を、本体の `ConnectorDbAccessor` に NetSuite のコネクター (`NetSuiteConnector`) を渡して包みます。
+`ModuleDataIO` に渡す `DbAccessor` の `Connectors` に、NetSuite のコネクター (`NetSuiteConnector`) を渡します。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.DataIO.Connectors;
 
-DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
 var metadataFile = NetSuiteMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);
-var netSuite = new ConnectorDbAccessor(DbAccess,
-    NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray());
-ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, netSuite, TemporaryFileManager);
+DbAccess = new DbAccessor(SystemConfig.Instance.DataSources)
+{
+    Connectors = NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray(),
+};
+ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, DbAccess, TemporaryFileManager);
 ```
 
 ### デザイナ
 
-`IDbAccessorFactory` の実装で `IDbAccessor` を包みます。
+`IDbAccessorFactory` の実装で `DbAccessor` の `Connectors` にコネクターを渡します。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Designer;
@@ -109,7 +110,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Designer;
 public class DbAccessorFactory : IDbAccessorFactory
 {
     public IDbAccessor Create(DataSource[] dataSources)
-        => NetSuiteDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+        => new DbAccessor(dataSources) { Connectors = NetSuiteDesignerInitializer.CreateConnectors(dataSources) };
 }
 ```
 
@@ -124,7 +125,7 @@ protected override void OnStartup(StartupEventArgs e)
 }
 ```
 
-NetSuite 以外のデータソースは、包んだ `DbAccessor` がこれまでどおり処理します。
+NetSuite 以外のデータソースは、`DbAccessor` がこれまでどおり処理します。
 
 組み込んだデザイナの見本は [Source/Example/LowCodeApp.Designer](../Source/Example/LowCodeApp.Designer) にあります (`App.xaml.cs` と `DbAccessorFactory.cs`)。
 
@@ -294,7 +295,7 @@ SuiteQL の取引の明細の表 (`transactionline`) を読みます。
 画面 (Client) のプロジェクトに `Codeer.LowCode.Blazor.Connectors.NetSuite` を追加し、
 
 1. 起動時に `NetSuiteFieldsInitializer.Initialize()` を呼ぶ (クライアントとサーバーの両方。デザインを読む前。デザイナは `NetSuiteDesignerInitializer.Initialize` が呼ぶ)
-2. コントローラーから包んだ `IDbAccessor` を使えるようにする (例: `DataService` のプロパティ)
+2. コントローラーからコネクターを渡した `DbAccessor` を使えるようにする (例: `DataService` のプロパティ)
 3. ダウンロードの口を `NetSuiteAttachmentsFieldDesign.DownloadUrl` (`api/netsuite/attachments/download`) に置く。クエリは `module`・`id`・`field`・`fileId`
 
 ```csharp
@@ -303,7 +304,7 @@ SuiteQL の取引の明細の表 (`transactionline`) を読みます。
 public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field, string? fileId)
 {
     //読めるかの判定 (レコード・フィールドの権限・その取引のファイルか) は GetAttachmentAsync が持つ。読めなければ null
-    var file = await NetSuiteAttachments.GetAttachmentAsync(_dataService.ModuleDbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
+    var file = await NetSuiteAttachments.GetAttachmentAsync(_dataService.DbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
     if (file == null) return NotFound();
     Response.Headers.XContentTypeOptions = "nosniff";
     return File(file.Content, "application/octet-stream", file.FileName);
@@ -399,9 +400,8 @@ NetSuite でログインした人の従業員の internal ID が、どれかの�
 - セッションの失効 (DbColumnSessionStamp) は使えません (ログインの仕組みは、NetSuite のようなコネクターのデータソースではユーザーの行を読むことだけに対応していて、セッションの印には対応していません。契約で選ぶとエラーになります)
 
 **ホストの結線**: ログインの仕組み (Extras の `LoginAccountStore`) は、ユーザーの行をモジュールの読み書きを通さずに、ホストから渡された `IDbAccessor` で読みます。
-方式 2 では、そこに `ConnectorDbAccessor` で包んだもの (`ModuleDataIO` に渡すのと同じもの) を渡してください。包む前の `DbAccessor` を渡すと、NetSuite のデータソースを DB として開こうとしてログインが失敗します。
-`Source/Example` では `DataService` に包んだもの (`ModuleDbAccess`) を持たせ、`ModuleDataIO`・ログイン (パスワード・外部ログイン・Cookie の照合)・Extras の機能に渡しています。
-一時ファイルの管理など DB を直接扱うところには、包む前の `DbAccess` を渡したままにします。
+方式 2 では、そこに NetSuite のコネクターを渡した `DbAccessor` (`ModuleDataIO` に渡すのと同じもの) を渡してください。コネクターを渡していない `DbAccessor` を渡すと、NetSuite のデータソースを DB として開こうとしてログインが失敗します。
+`Source/Example` では `DataService` にコネクターを渡した `DbAccess` を 1 つだけ持たせ、`ModuleDataIO`・ログイン (パスワード・外部ログイン・Cookie の照合)・Extras の機能・一時ファイルの管理に渡しています。
 
 ログインに使う従業員と、データソースの M2M の設定 (インテグレーションの Entity とロール) は別のものです。
 NetSuite への読み書きは、ログインした従業員ではなく、データソースの M2M の Entity とロールの権限で行われます。

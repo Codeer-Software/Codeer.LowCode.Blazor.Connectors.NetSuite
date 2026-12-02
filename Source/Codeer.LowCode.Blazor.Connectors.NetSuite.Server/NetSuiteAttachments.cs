@@ -34,7 +34,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// どれかが満たせなければ null (理由は区別しない。NetSuite が中身を返さない (権限・10 MB 超など) ときも null。例外を投げない)。
         /// 連携用のロールは利用者が読めないレコードのファイルも読めるので、ファイル ID だけで中身を返す口をホストに作らない。
         /// </summary>
-        /// <param name="db">io に渡したアクセサ (NetSuiteConnector を渡した ConnectorDbAccessor)。</param>
+        /// <param name="db">io に渡したアクセサ (Connectors に NetSuiteConnector を渡した DbAccessor)。</param>
         /// <param name="io">現在の利用者の ModuleDataIO。</param>
         /// <param name="designData">io と同じデザイン。</param>
         /// <param name="moduleName">モジュール名。</param>
@@ -52,8 +52,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 if (db.GetConnector(module.DataSourceName) is not NetSuiteConnector connector || !connector.Connection.Settings.HasAttachmentSavedSearch) return null;
                 var field = module.Fields.FirstOrDefault(e => e.Name == fieldName);
                 if (field?.TypeFullName != AttachmentsFieldDesignTypeFullName) return null;
-                //型は名前で見たので、列の名前は公開のプロパティから読む
-                if (field.GetType().GetProperty("DbColumn")?.GetValue(field) is not string dbColumn) return null;
+                var dbColumn = field.GetDbColumn("Value");
+                if (string.IsNullOrEmpty(dbColumn)) return null;
                 var definition = connector.GetDefinitions().Metadata.Find(module.DbTable);
                 if (definition?.FindByColumn(dbColumn) is not { Kind: NetSuiteFieldKind.Attachments }) return null;
                 var idField = module.Fields.OfType<IdFieldDesign>().FirstOrDefault();

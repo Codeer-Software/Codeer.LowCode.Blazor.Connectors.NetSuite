@@ -87,8 +87,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(second.TryGetValue("LastModified", out var lastModified) ? ((DateTimeFieldData)lastModified).Value : null, Is.Null);
             Assert.That(second.TryGetValue("Subsidiary", out var subsidiary) ? ((LinkFieldData)subsidiary).Value : null, Is.Null.Or.Empty);
 
-            //NetSuite のデータソースは包んだ IDbAccessor に渡らない
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            //NetSuite のデータソースで SQL の接続を開かない
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         //offset 100 から 2 行を返すための行 (前の 100 行は使われない)
@@ -211,7 +211,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(body["creditLimit"]!.GetValue<decimal>(), Is.EqualTo(12.5m));
             Assert.That(body["startDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04"));
             Assert.That(body["subsidiary"]!.ToJsonString(), Is.EqualTo("""{"id":"3"}"""));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]
@@ -280,7 +280,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(patch.Body, Is.EqualTo("""{"companyName":null,"creditLimit":0}"""));
             //Id だけの条件なので事前の確認はしない
             Assert.That(_h.Fake.SuiteQlCalls, Is.Empty);
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]
@@ -295,7 +295,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var delete = _h.Fake.WriteRequests.Single();
             Assert.That(delete.Method, Is.EqualTo(HttpMethod.Delete));
             Assert.That(delete.Url, Is.EqualTo(FakeNetSuite.RestUrl + "/record/v1/customer/5"));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]
@@ -481,9 +481,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
-        public async Task GetCustomTableDefinitionsAsyncはメタ情報のファイルの全レコードを返す()
+        public async Task GetTableDefinitionsAsyncはメタ情報のファイルの全レコードを返す()
         {
-            var tables = (await _h.Accessor.GetCustomTableDefinitionsAsync("NS"))!;
+            var tables = (await _h.Accessor.GetConnector("NS")!.GetTableDefinitionsAsync())!;
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "customer", "subsidiary" }));
             Assert.That(tables[0].Columns.Select(e => e.Name), Does.Contain("companyname"));
             Assert.That(tables[1].Columns.Select(e => e.Name), Is.EqualTo(new[] { "id", "name" }));

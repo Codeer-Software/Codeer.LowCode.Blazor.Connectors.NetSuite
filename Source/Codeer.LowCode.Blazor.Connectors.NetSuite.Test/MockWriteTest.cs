@@ -103,7 +103,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(rest["startDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04"));
             Assert.That(rest["lastModifiedDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04T05:06:07Z"));
             Assert.That(rest["subsidiary"]!.ToJsonString(), Is.EqualTo("""{"id":"3"}"""));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]

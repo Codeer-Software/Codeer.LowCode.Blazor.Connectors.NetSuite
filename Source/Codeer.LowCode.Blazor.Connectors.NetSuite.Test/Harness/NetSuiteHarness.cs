@@ -9,17 +9,16 @@ using Codeer.LowCode.Blazor.Repository.Match;
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
 {
     /// <summary>
-    /// 本体の ModuleDataIO を ConnectorDbAccessor + NetSuiteConnector (中身は FakeNetSuite) で動かす。
+    /// 本体の ModuleDataIO を DbAccessor (Connectors = NetSuiteConnector。中身は FakeNetSuite) で動かす。
     /// モジュール: Subsidiary / Customer / CustomerLocked (lastmodifieddate で楽観ロック)。データソース名は "NS"。
     /// 表の定義は、作るときの偽物の定義 (Fake.Schemas) から一時フォルダに書いたメタ情報のファイル。
     /// </summary>
     public sealed class NetSuiteHarness : IDisposable
     {
         public FakeNetSuite Fake { get; } = new();
-        public RecordingDbAccessor Inner { get; } = new();
         public List<TimeSpan> Delays { get; } = new();
         internal NetSuiteConnection Connection { get; }
-        public ConnectorDbAccessor Accessor { get; }
+        public RecordingDbAccessor Accessor { get; }
         public DesignData Design { get; }
         public ModuleDataIO IO { get; }
         public TestProject Project { get; } = new();
@@ -36,7 +35,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
             editFake?.Invoke(Fake);
             Project.WriteAsync(Fake.Schemas).GetAwaiter().GetResult();
             Connection = TestConnections.Create(Fake, Delays, edit);
-            Accessor = new ConnectorDbAccessor(Inner, new NetSuiteConnector(Connection, Project.MetadataFile));
+            Accessor = new RecordingDbAccessor { Connectors = [new NetSuiteConnector(Connection, Project.MetadataFile)] };
             Design = CreateDesign();
             editDesign?.Invoke(Design);
             IO = new ModuleDataIO(Design, new Auth(), Accessor, null!);

@@ -274,8 +274,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var h = await StartAsync();
             var tokens = h.Mock.IssuedTokenCount;
 
-            var tables = await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName);
-            var customer = await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer");
+            var tables = await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync();
+            var customer = await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customer");
 
             Assert.That(tables!.Select(e => e.Name), Is.EqualTo(AllTables));
             Assert.That(customer!.Name, Is.EqualTo("customer"));
@@ -288,8 +288,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             var h = await StartAsync(metadataFile: ProjectFile);
 
-            Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName), Is.Empty);
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer"));
+            Assert.That(await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync(), Is.Empty);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customer"));
             Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.NotFound));
             Assert.That(ex.Message, Does.Contain("customer").And.Contain("Update the NetSuite metadata (Tools menu of the designer)"));
             //一覧の読み出しも同じ (SuiteQL を送らない)
@@ -307,7 +307,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             await NetSuiteMetadataFile.UpdateAsync(Writer(writer), _directory);
             var h = await StartAsync(metadataFile: ProjectFile);
 
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customrecord_sample"));
+            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customrecord_sample"));
             var connector = h.Accessor.GetConnector(TestConnections.DataSourceName)!;
             var id = new ConnectorColumnRef { Name = "id" };
             Assert.ThrowsAsync<NetSuiteException>(() => connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = "customrecord_sample" }, Columns = { id } }));
@@ -334,7 +334,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var writer = await StartAsync();
             await NetSuiteMetadataFile.UpdateAsync(Writer(writer), _directory);
             var h = await StartAsync(metadataFile: ProjectFile);
-            var before = await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer");
+            var before = await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customer");
             Assert.That(before!.Columns.Select(e => e.Name), Does.Not.Contain("custentity_sample_grade"));
 
             //NetSuite に項目が増えた (別のモックで同じデータソース名)
@@ -343,8 +343,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var grown = await StartAsync(MockNetSuite.FromJson(data.ToJsonString()));
             await NetSuiteMetadataFile.UpdateAsync(Writer(grown), _directory);
 
-            Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer"))!.Columns.Select(e => e.Name), Does.Contain("custentity_sample_grade"));
-            Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName))!.Single(e => e.Name == "customer").Columns.Select(e => e.Name),
+            Assert.That((await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customer"))!.Columns.Select(e => e.Name), Does.Contain("custentity_sample_grade"));
+            Assert.That((await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync())!.Single(e => e.Name == "customer").Columns.Select(e => e.Name),
                 Does.Contain("custentity_sample_grade"));
         }
 
@@ -399,11 +399,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             File.WriteAllText(FilePath, "{ \"Records\": [ { \"Name\": ");
             var h = await StartAsync(metadataFile: ProjectFile);
 
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName));
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync());
 
             Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.NotSupported));
             Assert.That(ex.Message, Does.Contain(Path.GetFileName(FilePath)));
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customer"));
+            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customer"));
         }
 
         [TestCase("""{"Records":[null]}""", "", TestName = "Recordsの要素がnull")]
@@ -416,7 +416,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             File.WriteAllText(FilePath, json);
             var h = await StartAsync(metadataFile: ProjectFile);
 
-            var tables = await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName);
+            var tables = await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync();
 
             Assert.That(string.Join(";", tables!.Select(t => $"{t.Name}({string.Join(",", t.Columns.Select(c => c.Name))})")), Is.EqualTo(expected));
             if (expected.Contains("item"))
@@ -441,8 +441,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             {
                 var h = await StartAsync(edit: e => e.Name = name, metadataFile: file);
 
-                Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(name), Is.Empty);
-                var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(name, "customer"));
+                Assert.That(await h.Accessor.GetConnector(name)!.GetTableDefinitionsAsync(), Is.Empty);
+                var ex = Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(name)!.GetTableDefinitionAsync("customer"));
                 Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.NotFound));
                 Assert.That(ex.Message, Does.Contain("customer").And.Contain(guide));
                 Assert.That(h.Recorder.Requests, Is.Empty);
@@ -459,7 +459,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var files = Directory.GetFiles(Path.Combine(_directory, "ServerFiles"));
             Assert.That(files.Select(Path.GetFileName), Is.EqualTo(new[] { NetSuiteMetadataFile.GetFileName(name) }));
             var h = await StartAsync(edit: e => e.Name = name, metadataFile: ProjectFile);
-            Assert.That((await h.Accessor.GetCustomTableDefinitionsAsync(name))!.Select(e => e.Name), Is.EqualTo(AllTables));
+            Assert.That((await h.Accessor.GetConnector(name)!.GetTableDefinitionsAsync())!.Select(e => e.Name), Is.EqualTo(AllTables));
         }
 
         // ---------------------------------------------------------------- 配られたデザイン (App.zip) から読む (Web アプリ)
@@ -526,7 +526,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task AppZipが無ければ表は無い()
         {
             var h = await StartAsync(metadataFile: NetSuiteMetadataFile.FromDeployedDesign(_directory));
-            Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName), Is.Empty);
+            Assert.That(await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync(), Is.Empty);
             Assert.That(h.Recorder.Requests, Is.Empty);
         }
 
@@ -591,8 +591,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(deleted.Single().ExceptionMessage, Is.Empty);
             Assert.That(h.Recorder.Requests.Any(e => e.Method == HttpMethod.Delete && e.Path == $"/services/rest/record/v1/subsidiary/{newId}"), Is.True);
 
-            //内側の DB には行かない・定義は取りに行かない
-            Assert.That(h.Inner.DataSourceCalls, Is.Empty);
+            //SQL の接続を開かない・定義は取りに行かない
+            Assert.That(h.Accessor.SqlCalls, Is.Empty);
             Assert.That(h.Recorder.Requests.Where(e => e.Path.Contains("/metadata-catalog")), Is.Empty);
         }
 
@@ -652,7 +652,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             File.WriteAllText(FilePath, root.ToJsonString());
             var old = await StartAsync(metadataFile: ProjectFile);
-            var table = await old.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "salesorder");
+            var table = await old.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("salesorder");
             Assert.That(table!.Columns.Select(e => e.Name), Does.Contain("memo").And.Not.Contain("item"));
         }
 

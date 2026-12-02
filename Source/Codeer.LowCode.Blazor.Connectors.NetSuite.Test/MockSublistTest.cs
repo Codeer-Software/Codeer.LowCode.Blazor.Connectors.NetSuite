@@ -130,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 明細はREST名の小文字の列で行の項目はrefの先から読む()
         {
-            var table = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "salesorder");
+            var table = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("salesorder");
             var column = table!.Columns.Single(e => e.Name == "item");
             Assert.That(column.NetTypeFullName, Is.EqualTo(typeof(string).FullName));
             Assert.That(column.RawDbTypeName, Is.EqualTo("CLOB"));
@@ -189,7 +189,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(gets.Select(e => (e.Path, e.Query)), Is.EqualTo(new[] { ("/services/rest/record/v1/salesorder/1", "?expandSubResources=true") }));
             var suiteQl = _h.Recorder.Requests.Single(e => e.Path.EndsWith("/suiteql"));
             Assert.That(suiteQl.Body, Does.Not.Contain("salesorder.item "));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]

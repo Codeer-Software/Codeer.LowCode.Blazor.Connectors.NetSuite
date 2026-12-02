@@ -18,7 +18,7 @@ NuGet パッケージ `Codeer.LowCode.Blazor.Connectors.NetSuite.Server` / `Code
 Source/
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.slnx
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.Server/ # サーバー側ライブラリ (WPF・ASP.NET に依存しない)
-│   ├── NetSuiteConnector.cs           # 本体の IDataSourceConnector の実装 (公開の入口。ホストが本体の ConnectorDbAccessor に渡す)。読み出し・件数・集計 = SuiteQL、作成・更新・削除 = REST
+│   ├── NetSuiteConnector.cs           # 本体の IDataSourceConnector の実装 (公開の入口。ホストが DbAccessor の Connectors に渡す)。読み出し・件数・集計 = SuiteQL、作成・更新・削除 = REST
 │   ├── NetSuiteConnection.cs          # 接続 1 つ: 認証・送信 (再試行・エラー分類)・定義の取得 (メタ情報の更新のときだけ)・SuiteQL・レコード操作
 │   ├── NetSuiteMetadataFile.cs        # メタ情報のファイル (デザインのサーバー専用ファイル) の書き出しと読み込み。FromProject / FromDeployedDesign / UpdateAsync
 │   ├── NetSuiteConnectionSettings.cs  # ConnectionString "Provider=NetSuite;..." の読み取り
@@ -33,8 +33,8 @@ Source/
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite/   # 画面用 (Razor クラスライブラリ・net8)。取引の添付ファイルのフィールド (Kintone の添付と同じ作り)
 │   ├── NetSuiteAttachmentsFieldDesign.cs / NetSuiteAttachmentsFieldData.cs / NetSuiteAttachmentsField.cs / NetSuiteAttachmentsFieldComponent.razor
 │   └── NetSuiteFieldsInitializer.cs   # Initialize() = アセンブリを読み込む (クライアント・サーバーの起動時。デザイナは .Designer の Initialize が呼ぶ)
-├── Codeer.LowCode.Blazor.Connectors.NetSuite.Designer/   # デザイナ用 (WPF)。AI 用の仕様ドキュメントの登録・メタ情報の更新メニュー・デザイナ用の IDbAccessor
-│   ├── NetSuiteDesignerInitializer.cs # Initialize(env) = SpecDocs の登録 / Setup(env) = Tools のメニュー / CreateDbAccessor (開いているプロジェクトのメタ情報のファイルから読む)
+├── Codeer.LowCode.Blazor.Connectors.NetSuite.Designer/   # デザイナ用 (WPF)。AI 用の仕様ドキュメントの登録・メタ情報の更新メニュー・デザイナ用のコネクター
+│   ├── NetSuiteDesignerInitializer.cs # Initialize(env) = SpecDocs の登録 / Setup(env) = Tools のメニュー / CreateConnectors (開いているプロジェクトのメタ情報のファイルから読む)
 │   └── SpecDocs/NetSuite.md           # AI が NetSuite のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── NetSuite.Mock/   # NetSuite のモック (ASP.NET Core・SQLite のインメモリ)。利用者が手元で起動して試す用。パッケージにしない
 │   ├── MockNetSuite.cs                # 定義・データ・トークンを持ち、REST の要求に応える
@@ -49,8 +49,8 @@ Source/
 ├── Example/                         # サンプル (パッケージにしない)。動かし方は Docs/Example.md
 │   ├── LowCodeApp.Designer/         # コネクターを組み込んだデザイナ (WPF・net8)。結線の見本 (App.xaml.cs / DbAccessorFactory.cs) 兼 GUI テストの対象。Design の AppUser のため Extras.Designer も組み込む
 │   ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。Starter の Cookie ホストを StarterTool export-app で書き出したもの (Starter ffe96d2 に合わせ済み)
-│   │                                # テンプレートとの違い: DataService.cs の結線 (ConnectorDbAccessor + NetSuiteConnector。メタ情報は配られたデザインから・ModuleDbAccess)・.Server と無印の ProjectReference・
-│   │                                # ModuleDbAccess を渡す所 (AccountController・ExtrasController・CookieAuthentication・ExternalLoginUserResolver・Extras/AIChatAgentTable・Extras/ExtrasApiTable・Jobs/JobRuntimeHost のサービスアカウント)・
+│   │                                # テンプレートとの違い: DataService.cs の結線 (DbAccessor の Connectors に NetSuiteConnector。メタ情報は配られたデザインから)・.Server と無印の ProjectReference・
+│   │                                # NetSuite のデータソースも読める DbAccess を渡す所 (AccountController・ExtrasController・CookieAuthentication・ExternalLoginUserResolver・Extras/AIChatAgentTable・Extras/ExtrasApiTable・Jobs/JobRuntimeHost のサービスアカウント)・
 │   │                                # NetSuite のログイン (Extras/ExternalLoginTable・SystemConfig.NetSuiteLogin)・ExceptionHandlerUtils の NetSuite の文言と UnrevertedRecords の書き添え・
 │   │                                # 添付ファイル (NetSuiteFieldsInitializer の呼び出し 2 か所・Controllers/NetSuiteAttachmentsController.cs・ExceptionHandlerUtils の添付の文言)・appsettings (Main = SQLite / NetSuite)・パッケージの版 (公開済みの版)
 │   │                                # NetSuite の接続文字列は appsettings に書かない (環境変数 ConnectionStrings__NetSuite)
@@ -110,20 +110,20 @@ dotnet test Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest --no-build
 - 一覧・検索はモックの初期データ (mock-data.json) を前提にしている
 - 画面の変化は条件待ち (上限 30 秒 = `WebDriverManager.WaitTimeout`)。超えたらフリーズとして失敗にする。失敗するとスクリーンショットとサーバーの出力が残る
 - ログインのテストはモックを https (ASP.NET Core の開発用証明書) で立てる。`dotnet dev-certs https --trust` 済みのマシンで動かす (OpenID Connect の discovery は https でしか読まれない)
-- ログインの方式 2 (ユーザーモジュール = Employee) も動かす。Example はログイン (`LoginAccountStore` など) に包んだ `ModuleDbAccess` を渡す (`DbAccess` は具象のまま。`ModuleDataController` の `DbAccess.ClearAsync()` が使う)
+- ログインの方式 2 (ユーザーモジュール = Employee) も動かす。Example はログイン (`LoginAccountStore` など) にコネクターを渡した `DbAccess` を渡す (`ModuleDataIO` と同じもの)
 
 ## 設計: 本体のコネクターの口に NetSuite をつなぐ
 
 本体の `IDataSourceConnector` (core の `DataIO/Connectors/`) を実装する。本体はモジュールのデータソースがコネクターの受け持ちなら、SQL の代わりに
 読み出し・件数・集計・書き込みの部品 (`ConnectorSelectQuery` / `ConnectorRowSource` / `ConnectorAggregateQuery` / `ConnectorInsertCommand` など) を組んでコネクターに渡す。
-ホストは `new ConnectorDbAccessor(dbAccessor, connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray())` で DbAccessor を包む (デザイナは `NetSuiteDesignerInitializer.CreateDbAccessor`)。
+ホストは `new DbAccessor(dataSources) { Connectors = connections.Select(e => new NetSuiteConnector(e, metadataFile)).ToArray() }` でコネクターを渡す (デザイナは `NetSuiteDesignerInitializer.CreateConnectors`)。
 
 ```
 ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = 本体のまま)
   └─ ModuleDataIOForDb
-       └─ ConnectorDbAccessor (本体)
+       └─ DbAccessor (GetConnector でデータソースを振り分け)
             ├─ NetSuite のデータソース → NetSuiteConnector → SuiteQlBuilder (読み出し・件数・集計) / REST (書き込み) → NetSuiteConnection
-            └─ それ以外 → 包んだ IDbAccessor (DbAccessor)
+            └─ それ以外 → SQL (DbAccessor)
 ```
 
 この形で得られるもの:
@@ -241,7 +241,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 ### 接続 (NetSuiteConnection)
 
-- 長生きのオブジェクト (トークン・同時実行の枠を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`NetSuiteConnector` (と包む `ConnectorDbAccessor`) は要求ごとに作ってよい
+- 長生きのオブジェクト (トークン・同時実行の枠を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`NetSuiteConnector` (と渡す `DbAccessor`) は要求ごとに作ってよい
 - 定義は持たない。実行時の定義はメタ情報のファイル (下記) から読み、NetSuite に取りに行くのはメタ情報の更新 (`FetchRecordDefinitionsAsync`) のときだけ
 
 ### メタ情報のファイル (NetSuiteMetadataFile)
@@ -271,7 +271,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   補償 (失敗したら作ったレコードを消す・値を戻す) はしない (補償自体が失敗しうる・消したレコードは同じ ID で戻せない)
 - **メタ情報はファイルに一本化し、`Records` (扱うレコードの指定) は無くした** (ユーザー指示 2026-11-13)。メタ情報の更新でアカウントのレコードを全部取り込む (遅くてよい)。
   対応表に無い取引は SuiteQL で読めないので出さない
-- **`DataSourceType` は `Connector` と書かせる** (本体の enum の「SQL の DB ではないデータソース」。2026-12-01 ユーザー指示で本体に新設。それまでは `Oracle` と書かせていた)。本体の enum に NetSuite という値は足さない (どのコネクターも `Connector`。NetSuite かどうかは `ConnectionString` の `Provider=NetSuite;`)。`ConnectorDbAccessor` はコネクターのデータソースを SQL のデータソースとして返さない (`GetDataSource` は null)。日時の列の SaveAsUtc の既定オンは種別に頼らない (表の定義の `IsUtcInstant`。RawDbTypeName は `DATETIME`)。種別を見るのはデザイナの SQL 向けの機能 (DDL・AI の SQL・QueryField の型・SQL の実行) だけで、コネクターのデータソースでは使わない
+- **`DataSourceType` は `Connector` と書かせる** (本体の enum の「SQL の DB ではないデータソース」。2026-12-01 ユーザー指示で本体に新設。それまでは `Oracle` と書かせていた)。本体の enum に NetSuite という値は足さない (どのコネクターも `Connector`。NetSuite かどうかは `ConnectionString` の `Provider=NetSuite;`)。`DbAccessor` はコネクターのデータソースを SQL のデータソースとして返さない (`GetDataSource` は null)。日時の列の SaveAsUtc の既定オンは種別に頼らない (表の定義の `IsUtcInstant`。RawDbTypeName は `DATETIME`)。種別を見るのはデザイナの SQL 向けの機能 (DDL・AI の SQL・QueryField の型・SQL の実行) だけで、コネクターのデータソースでは使わない
 - **モジュールの Id は常に internal ID。** 外部 ID を鍵にした Upsert は提供しない
 - **集計は DB のモジュールと同じに動かす** (本体の集計の部品 `ConnectorAggregateQuery` を SuiteQL にする)
 - **OptimisticLockingField は対象外。** REST に条件つきの更新が無い。コネクターに来る削除は Id だけ、更新に付く条件は版と「削除済みでない」だけで、条件があれば先に読んで確かめるだけ (確かめてから書くまでの間は防げない)。
@@ -308,8 +308,8 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   `.Server` はこのために Extras.Server に依存する。本人は ID トークンの `sub` (実物で「ロールの ID;従業員の internal ID」) の従業員の internal ID = ユーザー名。
   メールは突き合わせに使わない (実物は `email_verified` が false。汎用 OIDC は未検証のメールを断る)。同じ人が別のロールで入っても同じユーザー。
   方式 1 = ユーザーモジュールは DB のまま、従業員の internal ID を契約の `ExternalLoginName` の列と突き合わせる。方式 2 = ユーザーモジュールを NetSuite の `employee` にする (`ExternalLoginName` = Id、`LoginName` = メール。パスワード・有効フラグなし)。
-  セッションの失効は使えない (Extras の `LoginAccountStore` はコネクターのデータソースでは行の読み出しだけに対応し、契約に DbColumnSessionStamp があると例外)。方式 2 はホストが `LoginAccountStore` に `ConnectorDbAccessor` (NetSuiteConnector を渡したもの) で包んだものを渡す必要がある。
-  Example は `DataService.ModuleDbAccess` (包んだもの) を `ModuleDataIO`・`LoginAccountStore`・`PasswordLogin`・Extras の機能に渡し、一時ファイル・`ClearAsync`・Dispose は具象の `DbAccess` のまま (2026-11-20。このときは Extras を変えなかったが、その後 Extras の `LoginAccountStore` をコネクターのデータソースに対応させた (行の読み出しだけ・書き込みとセッションの失効は理由つきの例外))
+  セッションの失効は使えない (Extras の `LoginAccountStore` はコネクターのデータソースでは行の読み出しだけに対応し、契約に DbColumnSessionStamp があると例外)。方式 2 はホストが `LoginAccountStore` に NetSuiteConnector を渡した `DbAccessor` を渡す必要がある。
+  Example は `DataService.DbAccess` (コネクターを渡したもの 1 つ) を `ModuleDataIO`・`LoginAccountStore`・`PasswordLogin`・Extras の機能・一時ファイルに渡す (2026-11-20。このときは Extras を変えなかったが、その後 Extras の `LoginAccountStore` をコネクターのデータソースに対応させた (行の読み出しだけ・書き込みとセッションの失効は理由つきの例外))
 
 - **取引の添付ファイル (2026-11-20 オーナー方針)**: 標準の REST だけ。外すは `!detach` だけで、File Cabinet のファイルを消さない・差し替えない。親の削除でもファイルに何もしない。
   一覧は利用者が NetSuite に作った保存検索を最後のページまで実行してサーバーで絞る (一覧の 1 ページで 1 回・キャッシュなし)。保存検索が無ければ足すだけ。
@@ -322,7 +322,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 ## 守ること
 
 - 本体は core のリポで変える (このリポから直接編集しない)。足りない口はユーザーに相談
-- ホスト (Starter) に置くべきもの (Controller・DI の要求) をライブラリに持ち込まない。組み込みは `IDbAccessor` を包む 1 行
+- ホスト (Starter) に置くべきもの (Controller・DI の要求) をライブラリに持ち込まない。組み込みは `DbAccessor` の `Connectors` にコネクターを渡す 1 行
 - 実アカウントで確かめていないことを「確認済み」と書かない
 - 公開リポジトリ。秘密鍵・Client ID・アカウント ID などの実物をコード・テスト・ドキュメントに書かない (テストの鍵はテストの中で生成する)
 

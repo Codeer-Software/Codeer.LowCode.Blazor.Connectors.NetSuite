@@ -28,8 +28,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
         /// <summary>モックへの HTTP (コネクターを通さずに要求を送るとき)。</summary>
         public HttpMessageHandler Handler { get; private set; } = null!;
         internal NetSuiteConnection Connection { get; private set; } = null!;
-        public RecordingDbAccessor Inner { get; } = new();
-        public ConnectorDbAccessor Accessor { get; private set; } = null!;
+        /// <summary>コネクターを渡した DbAccessor (SQL のデータソースは持たない)。</summary>
+        public RecordingDbAccessor Accessor { get; private set; } = null!;
         public DesignData Design { get; private set; } = null!;
         public ModuleDataIO IO { get; private set; } = null!;
         /// <summary>メタ情報のファイルを書いたプロジェクト (一時フォルダ)。</summary>
@@ -89,7 +89,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness
                 metadataFile = h.Project.MetadataFile;
             }
             h.Connection = h.CreateConnection(settings);
-            h.Accessor = new ConnectorDbAccessor(h.Inner, new NetSuiteConnector(h.Connection, metadataFile));
+            h.Accessor = new RecordingDbAccessor { Connectors = [new NetSuiteConnector(h.Connection, metadataFile)] };
             h.Design = CreateDesign();
             editDesign?.Invoke(h.Design);
             h.IO = new ModuleDataIO(h.Design, new Auth(h), h.Accessor, null!);

@@ -621,7 +621,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         public async Task NetSuiteでないモジュールは見つからない()
         {
             Assert.That(await DownloadAsync(module: "Local"), Is.Null);
-            Assert.That(_h.Inner.Calls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
             Assert.That(Downloads, Is.Empty);
         }
 

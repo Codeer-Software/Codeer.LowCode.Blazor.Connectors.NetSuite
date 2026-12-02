@@ -107,7 +107,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 明細の表は取引のレコードの後ろに並び列はuniquekeyとtransactionとlinesequencenumberと行の項目()
         {
-            var tables = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName);
+            var tables = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync();
             var names = tables!.Select(e => e.Name).ToList();
             Assert.That(names.IndexOf("salesorder_item"), Is.EqualTo(names.IndexOf("salesorder") + 1));
             //取引でないレコードには明細の表は無い
@@ -127,7 +127,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 ("expectedshipdate", typeof(DateOnly).FullName, "DATE"),
             }));
             //1 件で求めても同じ
-            var single = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "salesorder_item");
+            var single = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("salesorder_item");
             Assert.That(single!.Columns.Select(e => e.Name), Is.EqualTo(table.Columns.Select(e => e.Name)));
         }
 
@@ -136,7 +136,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [TestCase("customer_item", TestName = "明細の無いレコード")]
         public void 明細の表にならない名前はメタ情報に無いレコードと同じ例外(string name)
         {
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, name));
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync(name));
             Assert.That(ex!.Message, Does.Contain($"'{name}' is not in the NetSuite metadata"));
             var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = name }, Columns = { new ConnectorColumnRef { Name = "item" } } };
             ex = Assert.ThrowsAsync<NetSuiteException>(() => Connector.SelectAsync(query));
@@ -153,11 +153,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
                 """);
             await using var h = await MockHarness.StartAsync(global::NetSuite.Mock.MockNetSuite.FromJson(data.ToJsonString()));
 
-            var tables = (await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName))!;
+            var tables = (await h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionsAsync())!;
             //明細そのものは親の列として読める
             Assert.That(tables.Single(e => e.Name == "customrecord_lines").Columns.Select(e => e.Name), Does.Contain("entry"));
             Assert.That(tables.Select(e => e.Name), Has.None.EqualTo("customrecord_lines_entry"));
-            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "customrecord_lines_entry"));
+            Assert.ThrowsAsync<NetSuiteException>(() => h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("customrecord_lines_entry"));
         }
 
         // ---------------------------------------------------------------- 読み出し
