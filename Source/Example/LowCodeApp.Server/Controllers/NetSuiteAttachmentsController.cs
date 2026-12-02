@@ -1,4 +1,5 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite;
+using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Extras.Server.AuditLog;
 using LowCodeApp.Server.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
@@ -28,7 +29,7 @@ namespace LowCodeApp.Server.Controllers
         public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field, string? fileId)
         {
             _audit.AddTarget(module ?? string.Empty, id, $"NetSuiteAttachment:{field}");
-            var file = await _dataService.NetSuite.GetAttachmentAsync(_dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
+            var file = await NetSuiteAttachments.GetAttachmentAsync(_dataService.DbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
             if (file == null) return NotFound();
             //ブラウザで開かせない (保存させる)。ファイル名は File が Content-Disposition に符号化して入れる
             Response.Headers.XContentTypeOptions = "nosniff";

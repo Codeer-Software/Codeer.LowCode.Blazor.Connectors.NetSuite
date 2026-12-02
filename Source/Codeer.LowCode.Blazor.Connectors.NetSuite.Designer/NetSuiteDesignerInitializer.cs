@@ -1,5 +1,5 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
-using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
@@ -18,7 +18,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
         /// <summary>
         /// NetSuite のモジュールを設計するための AI 用の仕様ドキュメントを登録し、添付のフィールド (画面用パッケージ) を使えるようにする (ai-refresh が _specs/NetSuite.md に書き出す)。
         /// デザイナのアプリの OnStartup で、base.OnStartup(e) より前に呼ぶ。
-        /// これを呼ぶと、<see cref="CreateDbAccessor"/> の IDbAccessor は NetSuite の表の定義を、プロジェクトのメタ情報のファイルから読む
+        /// これを呼ぶと、<see cref="CreateConnectors"/> のコネクターは NetSuite の表の定義を、プロジェクトのメタ情報のファイルから読む
         /// (NetSuite に取りに行くのは Tools のメニューで更新したときだけ。headless の CLI でも同じ)。
         /// </summary>
         public static void Initialize(DesignerEnvironment designerEnvironment)
@@ -46,14 +46,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
         }
 
         /// <summary>
-        /// デザイナ用の IDbAccessor (IDbAccessorFactory の実装で使う)。NetSuite 以外のデータソースは inner が受け持つ。
-        /// NetSuite の表の定義はプロジェクトのメタ情報のファイル (サーバー専用ファイル) から読む。プロジェクトを開いていなければ inner をそのまま返す。
+        /// デザイナ用のコネクター (IDbAccessorFactory の実装で DbAccessor の Connectors に渡す)。NetSuite のデータソースごとに 1 つ。
+        /// NetSuite の表の定義はプロジェクトのメタ情報のファイル (サーバー専用ファイル) から読む。プロジェクトを開いていなければ空の配列を返す。
         /// </summary>
-        public static IDbAccessor CreateDbAccessor(IDbAccessor inner, IEnumerable<DataSource> dataSources)
+        public static IDataSourceConnector[] CreateConnectors(IEnumerable<DataSource> dataSources)
         {
             var directory = GetProjectDirectory();
-            if (string.IsNullOrEmpty(directory)) return inner;
-            return new NetSuiteDbAccessor(inner, NetSuiteConnection.FromDataSources(dataSources), NetSuiteMetadataFile.FromProject(directory));
+            if (string.IsNullOrEmpty(directory)) return [];
+            var metadataFile = NetSuiteMetadataFile.FromProject(directory);
+            return NetSuiteConnection.FromDataSources(dataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray();
         }
 
         static string? GetProjectDirectory()

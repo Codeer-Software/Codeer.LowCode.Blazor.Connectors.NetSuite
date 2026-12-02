@@ -3,6 +3,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -129,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 明細はREST名の小文字の列で行の項目はrefの先から読む()
         {
-            var table = await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "salesorder");
+            var table = await _h.Accessor.GetConnector(TestConnections.DataSourceName)!.GetTableDefinitionAsync("salesorder");
             var column = table!.Columns.Single(e => e.Name == "item");
             Assert.That(column.NetTypeFullName, Is.EqualTo(typeof(string).FullName));
             Assert.That(column.RawDbTypeName, Is.EqualTo("CLOB"));
@@ -188,7 +189,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(gets.Select(e => (e.Path, e.Query)), Is.EqualTo(new[] { ("/services/rest/record/v1/salesorder/1", "?expandSubResources=true") }));
             var suiteQl = _h.Recorder.Requests.Single(e => e.Path.EndsWith("/suiteql"));
             Assert.That(suiteQl.Body, Does.Not.Contain("salesorder.item "));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]
@@ -215,6 +216,102 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             }
         }
 
+        // ---------------------------------------------------------------- REST で読めない取引の明細: SuiteQL に無い列の見分け
+
+        //受注 1 のレコードの GET を断り (ロックされた取引)、SuiteQL への要求のうち fail が true を返すものを 500 にする
+        void LockOrderAndFail(Func<string, bool> fail)
+        {
+            _h.Recorder.Intercept = async (request, next) =>
+            {
+                if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.EndsWith("/record/v1/salesorder/1"))
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"o:errorDetails":[{"detail":"This record is locked.","o:errorCode":"USER_ERROR"}]}""") };
+                if (request.RequestUri!.AbsolutePath.EndsWith("/suiteql") && fail(JsonNode.Parse(await request.Content!.ReadAsStringAsync())!["q"]!.GetValue<string>()))
+                    return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""{"o:errorDetails":[{"detail":"An unexpected error occurred.","o:errorCode":"UNEXPECTED_ERROR"}]}""") };
+                return await next();
+            };
+        }
+
+        async Task<List<object?[]>> ReadOrder1ItemsAsync() => (await Connector.SelectAsync(new ConnectorSelectQuery
+        {
+            Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "1" } },
+            Columns = { Column("item") },
+        })).Rows;
+
+        static JsonArray Items(List<object?[]> rows) => JsonNode.Parse((string)rows.Single()[0]!)!.AsArray();
+
+        [Test]
+        public async Task 明細のSuiteQLが一時的な500なら列が無いと覚えず_次は全部の列を読む()
+        {
+            //障害の間は transactionline への問い合わせが全部 500 (必ず在る列 id だけの問い合わせも)
+            var outage = true;
+            LockOrderAndFail(q => outage && q.Contains("transactionline"));
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(ReadOrder1ItemsAsync)!;
+            Assert.That(e.StatusCode, Is.EqualTo(HttpStatusCode.InternalServerError));
+            Assert.That(_h.Connection.UnknownLineColumns, Is.Empty);
+            Assert.That(_h.Connection.CheckedLineSublists, Is.Empty);
+
+            outage = false;
+            var items = Items(await ReadOrder1ItemsAsync());
+            Assert.That(items, Is.Not.Empty);
+            Assert.That(items.Select(e => e!["rate"]), Has.None.Null);
+            Assert.That(items.Select(e => e!["quantity"]), Has.None.Null);
+        }
+
+        [Test]
+        public async Task 明細のSuiteQLで本当に無い列だけを覚えて外して読む()
+        {
+            //rate を読む文だけ 500 (transactionline に列が無いときと同じ)。id だけの問い合わせとほかの列は通る
+            LockOrderAndFail(q => q.Contains("tl.rate") || q.Contains("nsc.rate"));
+
+            var items = Items(await ReadOrder1ItemsAsync());
+
+            Assert.That(items, Is.Not.Empty);
+            Assert.That(items.Select(e => e!["rate"]), Has.All.Null);
+            Assert.That(items.Select(e => e!["quantity"]), Has.None.Null);
+            Assert.That(_h.Connection.UnknownLineColumns.Keys, Is.EqualTo(new[] { "rate" }));
+            //無いと出た列だけ、もう 1 回確かめてから覚える
+            Assert.That(_h.Recorder.Requests.Count(e => e.Path.EndsWith("/suiteql") && e.Body.Contains("select nsc.rate from transactionline nsc")), Is.EqualTo(2));
+            Assert.That(_h.Recorder.Requests.Count(e => e.Path.EndsWith("/suiteql") && e.Body.Contains("select nsc.quantity from transactionline nsc")), Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 明細の列の探りが1回だけ500なら列が無いと覚えず_その列も読める()
+        {
+            //読み出しの文と rate の探りが 1 回ずつだけ 500 (一時的な障害)
+            var mainFailed = false;
+            var probeFailed = false;
+            LockOrderAndFail(q =>
+            {
+                if (!mainFailed && q.Contains("tl.rate")) return mainFailed = true;
+                if (!probeFailed && q == "select nsc.rate from transactionline nsc") return probeFailed = true;
+                return false;
+            });
+
+            //この回は、無い列が見つからないので元のエラー
+            var e = Assert.ThrowsAsync<NetSuiteException>(ReadOrder1ItemsAsync)!;
+            Assert.That(e.StatusCode, Is.EqualTo(HttpStatusCode.InternalServerError));
+            Assert.That(probeFailed, Is.True);
+            Assert.That(_h.Connection.UnknownLineColumns, Is.Empty);
+
+            var items = Items(await ReadOrder1ItemsAsync());
+            Assert.That(items, Is.Not.Empty);
+            Assert.That(items.Select(x => x!["rate"]), Has.None.Null);
+        }
+
+        [Test]
+        public void 明細のSuiteQLで列が全部読めないなら覚えずに元のエラー()
+        {
+            //id だけの問い合わせは通るが、ほかの列は全部 500 (障害の見込み)
+            LockOrderAndFail(q => q.Contains("transactionline") && q != "select nsc.id from transactionline nsc");
+
+            var e = Assert.ThrowsAsync<NetSuiteException>(ReadOrder1ItemsAsync)!;
+
+            Assert.That(e.StatusCode, Is.EqualTo(HttpStatusCode.InternalServerError));
+            Assert.That(_h.Connection.UnknownLineColumns, Is.Empty);
+            Assert.That(_h.Connection.CheckedLineSublists, Is.Empty);
+        }
+
         [Test]
         public async Task 一覧で明細の列を読むと行ごとにGETが出て_読まない一覧では出ない()
         {
@@ -232,28 +329,47 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Get && e.Path.StartsWith("/services/rest/record/v1/salesorder/")), Is.Empty);
         }
 
+        IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
+
+        static ConnectorColumnRef Column(string column, int? joinId = null) => new() { Name = column, JoinId = joinId };
+
         [Test]
         public async Task 明細の列だけを読むときもidを足して読み結果には返さない()
         {
-            var rows = await _h.Accessor.QueryAsync(TestConnections.DataSourceName, "select \"salesorder\".\"item\" as \"items\" from \"salesorder\" where \"salesorder\".\"id\" = :p0",
-                new Dictionary<string, ParamAndRawDbTypeName> { [":p0"] = new() { Value = "2" } });
+            var rows = (await Connector.SelectAsync(new ConnectorSelectQuery
+            {
+                Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorCompareCondition { Column = Column("id"), Comparison = ConnectorComparison.Equal, Value = "2" } },
+                Columns = { Column("item") },
+            })).Rows;
 
-            Assert.That(rows.Single().Keys, Is.EqualTo(new[] { "items" }));
-            var array = JsonNode.Parse((string)rows.Single()["items"])!.AsArray();
+            Assert.That(rows.Single(), Has.Length.EqualTo(1));
+            var array = JsonNode.Parse((string)rows.Single()[0]!)!.AsArray();
             Assert.That(array.Select(e => e!["item"]!.GetValue<string>()), Is.EqualTo(new[] { "2" }));
             var suiteQl = _h.Recorder.Requests.Single(e => e.Path.EndsWith("/suiteql"));
             Assert.That(JsonNode.Parse(suiteQl.Body)!["q"]!.GetValue<string>(),
-                Is.EqualTo("select salesorder.id as nsxid from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') salesorder where salesorder.id = ? order by salesorder.id"));
+                Is.EqualTo("select a0.id as nsxid from (select nsh.id from transaction nsh where nsh.type = 'SalesOrd') a0 where a0.id = ? order by a0.id"));
         }
 
-        [TestCase("select \"salesorder\".\"id\" as \"a\" from \"salesorder\" where \"salesorder\".\"item\" like :p0", TestName = "条件")]
-        [TestCase("select \"salesorder\".\"id\" as \"a\" from \"salesorder\" order by \"salesorder\".\"item\"", TestName = "並び")]
-        [TestCase("select max(\"salesorder\".\"item\") as \"a\" from \"salesorder\"", TestName = "集計")]
-        [TestCase("select \"c\".\"id\" as \"a\", \"o\".\"item\" as \"b\" from \"customer\" \"c\" left join \"salesorder\" \"o\" on \"o\".\"entity\" = \"c\".\"id\"", TestName = "結合先の表")]
-        public void 明細の列は主表の列として読むだけ(string sql)
+        [TestCase("where", TestName = "条件")]
+        [TestCase("order", TestName = "並び")]
+        [TestCase("aggregate", TestName = "集計")]
+        [TestCase("join", TestName = "結合先の表")]
+        public void 明細の列は主表の列として読むだけ(string usage)
         {
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.QueryAsync(TestConnections.DataSourceName, sql,
-                new Dictionary<string, ParamAndRawDbTypeName> { [":p0"] = new() { Value = "%x%" } }));
+            var id = Column("id");
+            var item = Column("item");
+            AsyncTestDelegate read = usage switch
+            {
+                "where" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder", Where = new ConnectorContainsCondition { Column = item, Text = "x" } }, Columns = { id } }),
+                "order" => () => Connector.SelectAsync(new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Columns = { id }, OrderBy = { new ConnectorColumnOrder { Column = item } } }),
+                "aggregate" => () => Connector.AggregateAsync(new ConnectorAggregateQuery { Source = new ConnectorRowSource { TableName = "salesorder" }, Measures = { new ConnectorAggregateMeasure { Function = AggregateFunction.Max, Column = item } } }),
+                _ => () => Connector.SelectAsync(new ConnectorSelectQuery
+                {
+                    Source = new ConnectorRowSource { TableName = "customer", Joins = { new ConnectorJoin { JoinId = 0, TableName = "salesorder", FromColumn = Column("id"), ToColumnName = "entity" } } },
+                    Columns = { Column("id"), Column("item", 0) },
+                }),
+            };
+            var ex = Assert.ThrowsAsync<NetSuiteException>(read);
             Assert.That(ex!.Message, Does.Contain("sublist column 'item'"));
         }
 
@@ -585,7 +701,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(first.Items.Select(e => Field<LinkFieldData>(e, "Customer")!.DisplayText), Is.EqualTo(new[] { "Alpha Trading", "Gamma Systems" }));
 
             var queries = _h.Recorder.Requests.Where(e => e.Path.EndsWith("/suiteql")).Select(e => JsonNode.Parse(e.Body)!["q"]!.GetValue<string>()).ToList();
-            Assert.That(queries, Has.All.Contains("from transaction nsh where nsh.type = 'SalesOrd') salesorder"));
+            Assert.That(queries, Has.All.Contains("from transaction nsh where nsh.type = 'SalesOrd') a0 "));
             Assert.That(queries, Has.None.Contains("from salesorder"));
         }
 

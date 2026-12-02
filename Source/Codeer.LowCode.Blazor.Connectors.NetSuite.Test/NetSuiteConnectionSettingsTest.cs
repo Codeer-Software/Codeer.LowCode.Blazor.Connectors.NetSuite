@@ -7,7 +7,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
     public class NetSuiteConnectionSettingsTest
     {
         static DataSource Source(string connectionString)
-            => new() { Name = "NS", DataSourceType = DataSourceType.Oracle, ConnectionString = connectionString };
+            => new() { Name = "NS", DataSourceType = DataSourceType.Connector, ConnectionString = connectionString };
 
         [TestCase("")]
         [TestCase("Data Source=localhost;User Id=a;Password=b")]

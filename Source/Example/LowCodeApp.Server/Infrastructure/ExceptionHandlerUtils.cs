@@ -1,6 +1,7 @@
 using Codeer.LowCode.Blazor;
 using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DbAccess;
+using Codeer.LowCode.Blazor.Jobs;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Microsoft.AspNetCore.Diagnostics;
 using System.Net;
@@ -10,10 +11,14 @@ namespace LowCodeApp.Server.Infrastructure
     /// <summary>
     /// 例外を利用者に返すときの方針。本体の例外 (LowCodeException。検証・楽観ロック・権限などの利用者向けの文言) はそのまま、
     /// 一意制約違反は利用者向けの文言に、それ以外 (DB の例外など。表名や値を含む) は開発時だけ原文、本番は固定の文言 + リクエスト Id (原文はログで引く)。
-    /// NetSuite の失敗は本番では種類ごとの固定の文言 (結果が分からない・読み直しが要る・作成済みの internal ID など) + リクエスト Id。
+    /// NetSuite の失敗は本番では種類ごとの固定の文言 (結果が分からない・読み直しが要る など) + リクエスト Id。
+    /// 保存が失敗しても NetSuite に書き込み済みのレコードは取り消されないので、どのレコードが残ったかを書き添える (開発時・本番とも)。
     /// </summary>
     public static class ExceptionHandlerUtils
     {
+        /// <summary>開発時か (Program.cs が入れる)。リクエストの外で動くジョブが、原文を返してよいかを決めるのに使う。</summary>
+        public static bool IsDevelopment { get; set; }
+
         //未処理の例外 (一覧の読み出しなど)。原文は UseExceptionHandler がログに出す
         public static void UseExceptionHandlerSendToFront(this WebApplication app)
         {
@@ -42,8 +47,36 @@ namespace LowCodeApp.Server.Infrastructure
             {
                 result.ExceptionMessage = ToClientMessage(result.Exception!, context);
             }
+            foreach (var result in results.Where(e => e.UnrevertedRecords.Count != 0 && !string.IsNullOrEmpty(e.ExceptionMessage)))
+            {
+                result.ExceptionMessage += " " + UnrevertedRecordsText(result.UnrevertedRecords);
+            }
             return results;
         }
+
+        //デザイナで作った Job の失敗 (画面の通知と、コマンドラインの標準エラーに出る文言)。方針は保存の失敗と同じ。
+        //原文 (スクリプトの位置・DB の例外) はスクリプトの Logger の出力にある (コマンドラインは標準出力、プロセス内実行はアプリのログ)
+        public static string ToClientMessage(this JobExecutionResult result)
+        {
+            if (result.Exception is LowCodeException) return result.Exception.Message;
+            if (result.Exception != null && DbErrors.IsUniqueViolation(result.Exception)) return "同じ値のデータが既にあります。";
+            if (IsDevelopment) return result.Error ?? string.Empty;
+            return "ジョブでエラーが発生しました。";
+        }
+
+        //NetSuite は保存のトランザクションに入らない (1 件ずつ確定する)。失敗した保存の中で書き込み済みのレコードは残るので、確かめてもらう
+        static string UnrevertedRecordsText(IEnumerable<ChangedRecord> records)
+            => "次のレコードは NetSuite に書き込み済みです (取り消されません): " +
+                string.Join("、", records.Select(e => $"{e.ModuleName} {e.Id} ({KindText(e.Kind)})")) + "。";
+
+        static string KindText(ChangedRecordKind kind) => kind switch
+        {
+            ChangedRecordKind.Add => "追加",
+            ChangedRecordKind.Update => "更新",
+            ChangedRecordKind.Delete => "削除",
+            ChangedRecordKind.Undelete => "削除の取り消し",
+            _ => kind.ToString(),
+        };
 
         //利用者の操作で普通に起きる失敗 (ログに残すものではない)
         static bool IsUserFacing(Exception ex) => ex is LowCodeException || DbErrors.IsUniqueViolation(ex);
@@ -57,12 +90,11 @@ namespace LowCodeApp.Server.Infrastructure
             return $"サーバーでエラーが発生しました。(Id: {context.TraceIdentifier})";
         }
 
-        //NetSuite の失敗は、利用者が次に何をすればよいかが分かる固定の文言 + リクエスト Id (原文はログで引く)。
-        //一括の追加の途中で失敗したときは、作成済みの internal ID と、失敗した 1 件・送っていない残りを分けて伝える
+        //NetSuite の失敗は、利用者が次に何をすればよいかが分かる固定の文言 + リクエスト Id (原文はログで引く)
         static string ToClientMessage(NetSuiteException ex, HttpContext context)
         {
             //レコードは保存したがファイルの添付が途中で失敗した (作成・更新の 1 件)
-            if (ex.RecordId != null && ex.CreatedIds.Count == 0) return $"{AttachmentFailureText(ex)} (Id: {context.TraceIdentifier})";
+            if (ex.RecordId != null) return $"{AttachmentFailureText(ex)} (Id: {context.TraceIdentifier})";
             var text = ex.Kind switch
             {
                 NetSuiteErrorKind.WriteResultUnknown => "NetSuite への保存の結果が分かりません。NetSuite で保存されたかを確かめてから、必要ならやり直してください。",
@@ -74,18 +106,6 @@ namespace LowCodeApp.Server.Infrastructure
                 NetSuiteErrorKind.ServiceUnavailable => "NetSuite が応答できない状態です。保存の操作だったときは、NetSuite で保存されていないことを確かめてから、時間をおいてやり直してください。",
                 _ => "NetSuite との連携でエラーが発生しました。",
             };
-            if (ex.RecordId != null)
-            {
-                //一括の追加で、最後に作ったレコードの添付が途中で失敗した
-                text = $"この保存で {ex.CreatedIds.Count} 件は NetSuite に作成済みです (internal ID: {string.Join(", ", ex.CreatedIds)})。" +
-                    AttachmentFailureText(ex) + "それより後は送っていません。作成済みのものを確かめてから、残りを保存してください。";
-            }
-            else if (ex.CreatedIds.Count != 0)
-            {
-                text += $" この保存で {ex.CreatedIds.Count} 件は NetSuite に作成済みです (internal ID: {string.Join(", ", ex.CreatedIds)})。" +
-                    (ex.Kind == NetSuiteErrorKind.WriteResultUnknown ? "その次の 1 件は作成されたかどうか分かりません。" : "その次の 1 件は作成されていません。") +
-                    "それより後は送っていません。作成済みのものを確かめてから、残りを保存してください。";
-            }
             return $"{text} (Id: {context.TraceIdentifier})";
         }
 

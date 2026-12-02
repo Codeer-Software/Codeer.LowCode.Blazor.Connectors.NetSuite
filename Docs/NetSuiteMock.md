@@ -44,7 +44,7 @@ dotnet run --project Source/NetSuite.Mock -- --urls http://localhost:5090 --data
 ```json
 {
   "Name": "NetSuite",
-  "DataSourceType": "Oracle",
+  "DataSourceType": "Connector",
   "ConnectionString": "Provider=NetSuite;ServiceUrl=http://localhost:5080;ClientId=mock-client;CertificateId=mock-cert;PrivateKeyPath=C:\\...\\mock-key.pem"
 }
 ```
@@ -220,9 +220,9 @@ REST での動き:
 コネクターの前提そのものが実物と違っていれば、モックでは動いて実アカウントでは動きません。実アカウントで使う前に、検証用のアカウントで確かめてください。
 
 - **SuiteQL**: モックは受け取った SuiteQL を SQLite で実行します。コネクターが送る形 (Oracle の書き方。`TO_CHAR`・`TO_DATE`・`TRUNC`・`ADD_MONTHS`・`SYS_EXTRACT_UTC`・`FROM_TZ(日時, 'UTC')`・`TO_TIMESTAMP`・
-  日時に日数の数を足す `(式 + ((n) / 1440))` (分母は 1・24・1440・86400)・`ROWNUM`) は動くようにしてありますが、
+  日時に日数の数を足す `(式 + ((n) / 1440))` (分母は 1・24・1440・86400)) は動くようにしてありますが、
   NetSuite の SuiteQL が受け付ける構文・関数の範囲とは違います。モックで通る文が NetSuite で通るとは限らず、その逆もあります。
-  `NUMTODSINTERVAL` は NetSuite と同じく受け付けません (400)
+  `NUMTODSINTERVAL` と `ROWNUM` は受け付けません (400)
 - **大文字・小文字**: 文字の比較・部分一致 (LIKE) の大文字と小文字の扱いは、NetSuite と違うことがあります (モックの部分一致は英字の大文字と小文字を区別しません)
 - **並び**: 空の値の並び順は Oracle の既定 (昇順で最後・降順で最初) に合わせていますが、文字の並び順 (照合順序) は NetSuite と違うことがあります
 - **結果の形**: 値はすべて文字列・空の列は省く・真偽は `T` / `F`・キーは小文字、はコネクターの前提どおりに返しています。`TO_CHAR` しない日付・日時は `2026-03-04` / `2026-03-04 05:06:07` の形で返します (NetSuite ではアカウントの表示形式になると考えられます)

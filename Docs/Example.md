@@ -84,7 +84,7 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 | 場所 | 内容 |
 |---|---|
 | `LowCodeApp.Client.Shared/Services/AppInfoService.cs`・`LowCodeApp.Server/Program.cs` | `NetSuiteFieldsInitializer.Initialize()` (画面用のパッケージ `Codeer.LowCode.Blazor.Connectors.NetSuite` は `LowCodeApp.Client.Shared` が参照) |
-| `LowCodeApp.Server/Infrastructure/DataService.cs` | `NetSuite` プロパティ (`NetSuiteDbAccessor`) |
+| `LowCodeApp.Server/Infrastructure/DataService.cs` | `DbAccess` プロパティ (`DbAccessor` の `Connectors` に `NetSuiteConnector`) |
 | `LowCodeApp.Server/Controllers/NetSuiteAttachmentsController.cs` | ダウンロードの口。添付の途中で失敗したときの文言は `Infrastructure/ExceptionHandlerUtils.cs` |
 
 DB とデザインの置き場所は `LowCodeApp.Server/appsettings.Development.json` (`ConnectionStrings:Main`・`DesignFileDirectory`) です。環境変数 `ConnectionStrings__Main`・`DesignFileDirectory` でも上書きできます。
@@ -104,7 +104,7 @@ $env:NetSuiteLogin__ServiceUrl = "https://localhost:5081"
 モックの画面で「Ichiro Sato」を選ぶと「佐藤 一郎」でログインします。ほかの従業員は `AppUser` に行が無いので「このアカウントは登録されていません」で戻ります。admin / admin のログインもそのまま使えます。
 
 ユーザーモジュールを `Employee` にする方式 2 も、このサンプルで動きます (デザインの `app.clprj` の `CurrentUserModuleDesignName` を `Employee` にしてデザインを配り直す)。
-ログインの仕組みには `DataService.ModuleDbAccess` (NetSuite で包んだもの。`ModuleDataIO` に渡すのと同じ) を渡しているので、NetSuite の従業員をユーザーとして読めます。
+ログインの仕組みには `DataService.DbAccess` (NetSuite のコネクターを渡したもの。`ModuleDataIO` に渡すのと同じ) を渡しているので、NetSuite の従業員をユーザーとして読めます。
 このときモックの画面で選んだ従業員が、そのままアプリのユーザーになります (admin / admin のログインは使えなくなります)。
 
 ## ブラウザのテスト

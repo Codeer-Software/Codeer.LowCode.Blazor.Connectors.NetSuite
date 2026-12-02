@@ -1,3 +1,10 @@
+using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.Repository;
+using Codeer.LowCode.Blazor.Repository.Data;
+using Codeer.LowCode.Blazor.Repository.Design;
+using Codeer.LowCode.Blazor.Repository.Match;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,14 +19,73 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     /// 読むと [{"id","name","size","type"}] (size・type は保存検索に列があるときだけ)。書くときに意味を持つのは、base64 を持つ要素
     /// (足す: name・contentType・base64) と deleted が true の要素 (外す: id) だけ。それ以外の要素・ほかのキーは見ない
     /// (クライアントの id・大きさを信じない。外すのは保存の直前に保存検索で読んだ、そのレコードのファイルに一致するものだけ)。
+    /// ホストのダウンロードの口は <see cref="GetAttachmentAsync"/> を呼ぶ。
     /// </summary>
-    static class NetSuiteAttachments
+    public static class NetSuiteAttachments
     {
+        /// <summary>添付のフィールド (画面用パッケージの NetSuiteAttachmentsFieldDesign) の型の名前。このパッケージは画面用パッケージを参照しないので名前で見る。</summary>
+        internal const string AttachmentsFieldDesignTypeFullName = "Codeer.LowCode.Blazor.Connectors.NetSuite.NetSuiteAttachmentsFieldDesign";
+
+        /// <summary>
+        /// 添付のフィールドのファイル 1 つの中身を、現在の利用者の権限で読む (ホストのダウンロードの Controller から呼ぶ)。
+        /// 手順: モジュールが NetSuite のデータソース (db のコネクターが <see cref="NetSuiteConnector"/>) で、フィールドが添付のフィールド (添付の列) で、Id が internal ID の列であることを確かめる →
+        /// io の通常の読み出し (モジュール・行・フィールドの権限・論理削除が効く) で Id が一致するレコードのそのフィールドだけを読む (保存検索で引き当てる) →
+        /// その値に fileId があることを確かめる → NetSuite から中身を読む。
+        /// どれかが満たせなければ null (理由は区別しない。NetSuite が中身を返さない (権限・10 MB 超など) ときも null。例外を投げない)。
+        /// 連携用のロールは利用者が読めないレコードのファイルも読めるので、ファイル ID だけで中身を返す口をホストに作らない。
+        /// </summary>
+        /// <param name="db">io に渡したアクセサ (Connectors に NetSuiteConnector を渡した DbAccessor)。</param>
+        /// <param name="io">現在の利用者の ModuleDataIO。</param>
+        /// <param name="designData">io と同じデザイン。</param>
+        /// <param name="moduleName">モジュール名。</param>
+        /// <param name="id">レコードの Id (internal ID)。</param>
+        /// <param name="fieldName">添付のフィールドの名前。</param>
+        /// <param name="fileId">ファイルの internal ID (レコードを読んだときの値)。</param>
+        public static async Task<NetSuiteAttachmentFile?> GetAttachmentAsync(IDbAccessor db, ModuleDataIO io, DesignData designData, string? moduleName, string? id, string? fieldName, string? fileId)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(moduleName) || string.IsNullOrEmpty(fieldName) || string.IsNullOrEmpty(id) || !IsFileId(fileId)) return null;
+
+                var module = designData.Modules.Find(moduleName);
+                if (module == null || string.IsNullOrEmpty(module.DataSourceName)) return null;
+                if (db.GetConnector(module.DataSourceName) is not NetSuiteConnector connector || !connector.Connection.Settings.HasAttachmentSavedSearch) return null;
+                var field = module.Fields.FirstOrDefault(e => e.Name == fieldName);
+                if (field?.TypeFullName != AttachmentsFieldDesignTypeFullName) return null;
+                var dbColumn = field.GetDbColumn("Value");
+                if (string.IsNullOrEmpty(dbColumn)) return null;
+                var definition = connector.GetDefinitions().Metadata.Find(module.DbTable);
+                if (definition?.FindByColumn(dbColumn) is not { Kind: NetSuiteFieldKind.Attachments }) return null;
+                var idField = module.Fields.OfType<IdFieldDesign>().FirstOrDefault();
+                if (idField == null || !string.Equals(idField.DbColumn, "id", StringComparison.OrdinalIgnoreCase)) return null;
+
+                var condition = new SearchCondition(moduleName)
+                {
+                    Condition = MultiMatchCondition.And(new FieldValueMatchCondition
+                    {
+                        SearchTargetVariable = idField.Name + ".Value",
+                        Comparison = MatchComparison.Equal,
+                        Value = MultiTypeValue.Create(id),
+                    }),
+                };
+                condition.SelectFields.Add(fieldName);
+                var rows = (await io.GetListAsync(condition, 0)).Items;
+                if (rows.Count != 1 || !rows[0].Fields.TryGetValue(fieldName, out var data) || data is not ValueFieldDataBase<string> value) return null;
+                //クライアントの文字は突き合わせだけに使い、NetSuite へは保存検索の結果にあった ID を送る
+                var file = ReadFiles(value.Value).FirstOrDefault(e => string.Equals(e.Id, fileId, StringComparison.Ordinal));
+                if (file.Id == null) return null;
+
+                var content = await connector.Connection.DownloadFileAsync(file.Id);
+                return new NetSuiteAttachmentFile(string.IsNullOrEmpty(file.Name) ? "download" : file.Name, content);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
         /// <summary>送るときに contentType が無いファイルの種類。</summary>
         internal const string DefaultContentType = "application/octet-stream";
-
-        /// <summary>NetSuite の文書サービスの、1 回の要求で送れる大きさの上限 (10 MB)。</summary>
-        internal const long MaxFileSize = 10L * 1024 * 1024;
 
         /// <summary>足すファイル 1 つ。</summary>
         internal sealed record Addition(string Name, string ContentType, byte[] Content);
@@ -29,7 +95,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         {
             public List<Addition> Additions { get; } = new();
             public List<string> Deletions { get; } = new();
-            public bool IsEmpty => Additions.Count == 0 && Deletions.Count == 0;
         }
 
         /// <summary>ファイルの internal ID の形 (数字だけ・長すぎない)。URL・比較に使う前に確かめる。</summary>

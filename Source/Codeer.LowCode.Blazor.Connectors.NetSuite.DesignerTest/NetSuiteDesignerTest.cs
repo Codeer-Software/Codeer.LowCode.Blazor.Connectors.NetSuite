@@ -116,8 +116,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest
             Assert.That(Column(customer, "startdate").NetTypeFullName, Is.EqualTo(typeof(DateOnly).FullName));
             Assert.That(Column(customer, "lastmodifieddate").NetTypeFullName, Is.EqualTo(typeof(DateTime).FullName));
             Assert.That(Column(customer, "subsidiary").NetTypeFullName, Is.EqualTo(typeof(string).FullName));
-            //必須の項目も null 可で見せる
-            Assert.That(Column(customer, "companyname").IsNullable, Is.True);
+            //必須の項目は必須の列として見せる (デザイナが必須を提案する)
+            Assert.That(Column(customer, "companyname").IsNullable, Is.False);
+            Assert.That(Column(customer, "email").IsNullable, Is.True);
 
             var sample = Table(tables, "customrecord_sample");
             Assert.That(sample.Columns.Select(e => e.Name), Does.Contain("id").And.Contain("custrecord_customer").And.Contain("custrecord_recorded"));
@@ -158,7 +159,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest
                 Assert.That(fields["lastmodifieddate"].SaveAsUtc, Is.True, "SaveAsUtc of a dateTime field");
                 //参照は相手の internal ID の文字列
                 Assert.That(fields["subsidiary"].Type, Is.EqualTo("TextFieldDesign"));
-                Assert.That(fields["companyname"].IsRequired, Is.False);
+                Assert.That(fields["companyname"].IsRequired, Is.True);
             }
             using (var sample = designer.GetModuleDesign("Sample"))
             {

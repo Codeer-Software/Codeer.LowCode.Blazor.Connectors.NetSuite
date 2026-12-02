@@ -129,11 +129,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         async Task<NetSuiteRecordDefinition?> FetchReadableRecordDefinitionAsync(string recordType, ConcurrentDictionary<string, Lazy<Task<JsonElement?>>> references)
         {
             var table = recordType.ToLowerInvariant();
-            if (!NetSuiteRecordDefinition.IsCatalogName(recordType) || !SuiteQlTranslator.IsIdentifier(table)) return null;
+            if (!NetSuiteRecordDefinition.IsCatalogName(recordType) || !SuiteQl.IsIdentifier(table)) return null;
             try
             {
                 //取引は対応表で transaction の表に読み替える。ほかは SuiteQL に同じ名前の表があるものだけ (対応表に無い取引は SuiteQL の表が無いので入らない)
-                if (SuiteQlTranslator.GetTransactionType(table) == null) await QuerySuiteQlAsync($"select id from {table}", new(), 1, 0);
+                if (SuiteQl.GetTransactionType(table) == null) await QuerySuiteQlAsync($"select id from {table}", new(), 1, 0);
                 return await FetchRecordDefinitionAsync(recordType, table, references);
             }
             catch (NetSuiteException e) when (IsUnreadable(e))

@@ -21,7 +21,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite
 
         /// <summary>
         /// ダウンロードの URL (アプリのルートからの相対)。クエリ module・id・field・fileId (ファイルの internal ID) を付けて GET する。
-        /// ホストはこのパスに、.Server の NetSuiteDbAccessor.GetAttachmentAsync を呼ぶ口を置く。
+        /// ホストはこのパスに、.Server の NetSuiteAttachments.GetAttachmentAsync を呼ぶ口を置く。
         /// </summary>
         public const string DownloadUrl = "api/netsuite/attachments/download";
 

@@ -7,7 +7,7 @@
     },
     {
       "Name": "NetSuite",
-      "DataSourceType": "Oracle"
+      "DataSourceType": "Connector"
     }
   ],
   "FileStorageNames": [

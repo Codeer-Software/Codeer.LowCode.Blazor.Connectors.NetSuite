@@ -214,8 +214,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 decimal d when field.Kind == NetSuiteFieldKind.Integer => JsonValue.Create(decimal.ToInt64(d)),
                 decimal d => JsonValue.Create(d),
                 bool b => JsonValue.Create(b),
-                DateOnly date => JsonValue.Create(date.ToString(SuiteQlTranslator.DateFormatNet, CultureInfo.InvariantCulture)),
-                DateTime utc => JsonValue.Create(utc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)),
+                DateOnly date => JsonValue.Create(date.ToString(SuiteQl.DateFormatNet, CultureInfo.InvariantCulture)),
+                DateTime utc => JsonValue.Create(utc.ToString(SuiteQl.RestDateTimeFormatNet, CultureInfo.InvariantCulture)),
                 string id when field.Kind == NetSuiteFieldKind.Reference => new JsonObject { ["id"] = id },
                 _ => JsonValue.Create(Convert.ToString(normalized, CultureInfo.InvariantCulture)),
             };
@@ -254,7 +254,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     return true;
                 case NetSuiteFieldKind.Date:
                     if (valueKind != JsonValueKind.String || text.Length < 10 ||
-                        !DateOnly.TryParseExact(text[..10], SuiteQlTranslator.DateFormatNet, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return false;
+                        !DateOnly.TryParseExact(text[..10], SuiteQl.DateFormatNet, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) return false;
                     value = date;
                     return true;
                 case NetSuiteFieldKind.DateTime:

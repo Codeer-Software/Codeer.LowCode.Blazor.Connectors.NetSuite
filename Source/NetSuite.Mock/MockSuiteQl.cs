@@ -12,7 +12,7 @@ namespace NetSuite.Mock
 
     /// <summary>
     /// SuiteQL (Oracle の書き方) を SQLite で動かす。
-    /// 文の形を確かめ、SQLite に無い書き方 (ROWNUM・日時 + 日数の数) を書き換え、Oracle の関数 (TO_CHAR など) を SQLite の関数として足す。
+    /// 文の形を確かめ (実物が断る形は断る: NUMTODSINTERVAL・派生表の中の order by・ROWNUM・派生表の日時の列の SYS_EXTRACT_UTC の一部の比較)、SQLite に無い書き方 (日時 + 日数の数) を書き換え、Oracle の関数 (TO_CHAR など) を SQLite の関数として足す。
     /// NUMTODSINTERVAL は実物と同じく受け付けない。
     /// 日付は 'YYYY-MM-DD'、日時は UTC の 'YYYY-MM-DD HH:MM:SS' の文字で持つ。SuiteQL の表はビューで読み、日時の列は連携用のユーザーの時刻帯の値に見せる
     /// (SYS_EXTRACT_UTC を通すと UTC)。
@@ -127,6 +127,79 @@ namespace NetSuite.Mock
             throw new MockSqlException("Unbalanced parentheses.");
         }
 
+        //SuiteQL は、派生表 (取引の表) の日時の列を SYS_EXTRACT_UTC で包んで文の 2 か所以上に書き、そのうちの比較で相手が列 (別名.列) でないものを受け付けない
+        //(実物で 400: select と where の「= SYS_EXTRACT_UTC(...)」「>= TO_DATE(...)」「in (...)」。
+        //通るもの: 1 か所だけ・派生表でない表・like・is null・group by・別名.列 との比較。2026-12-01 に確かめた)
+        static void CheckExtractUtcComparisons(List<Token> tokens)
+        {
+            var calls = new List<(int Start, int Close, string Argument)>();
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsWord("sys_extract_utc")) continue;
+                var open = NextNonSpace(tokens, i + 1);
+                if (open < 0 || !tokens[open].IsSymbol("(")) continue;
+                var close = MatchingClose(tokens, open);
+                calls.Add((i, close, string.Concat(tokens.Skip(open + 1).Take(close - open - 1).Where(e => e.Kind != Kind.Space).Select(e => e.Raw.ToLowerInvariant()))));
+            }
+            bool IsComparison(int index) => 0 <= index && (tokens[index].IsWord("in") || (tokens[index].Kind == Kind.Symbol && _comparisonSymbols.Contains(tokens[index].Raw)));
+            //別名.列 (後ろに括弧が無い)
+            bool IsPlainColumn(int index)
+            {
+                var dot = index < 0 ? -1 : NextNonSpace(tokens, index + 1);
+                var column = dot < 0 ? -1 : NextNonSpace(tokens, dot + 1);
+                var after = column < 0 ? -1 : NextNonSpace(tokens, column + 1);
+                return 0 <= column && tokens[index].IsIdentifier && tokens[dot].IsSymbol(".") && tokens[column].IsIdentifier && !(0 <= after && tokens[after].IsSymbol("("));
+            }
+            //派生表の別名 (「) 別名」)
+            bool IsDerivedAlias(string alias)
+            {
+                for (var i = 0; i < tokens.Count; i++)
+                {
+                    if (!tokens[i].IsSymbol(")")) continue;
+                    var next = NextNonSpace(tokens, i + 1);
+                    if (0 <= next && tokens[next].IsIdentifier && string.Equals(tokens[next].Name, alias, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+            foreach (var (start, close, argument) in calls)
+            {
+                var dot = argument.IndexOf('.');
+                if (dot < 0 || calls.Count(e => e.Argument == argument) < 2 || !IsDerivedAlias(argument[..dot])) continue;
+                var after = NextNonSpace(tokens, close + 1);
+                var before = PreviousNonSpace(tokens, start - 1);
+                var rejected = (IsComparison(after) && (tokens[after].IsWord("in") || !IsPlainColumn(NextNonSpace(tokens, after + 1)))) ||
+                    (IsComparison(before) && !IsPlainColumn(PreviousColumnStart(tokens, before)));
+                if (rejected) throw new MockSqlException("SYS_EXTRACT_UTC of a derived table column cannot be compared with this expression.");
+            }
+        }
+
+        //比較の記号の前の「別名.列」の先頭 (形が違えば -1)
+        static int PreviousColumnStart(List<Token> tokens, int op)
+        {
+            var column = PreviousNonSpace(tokens, op - 1);
+            var dot = column < 0 ? -1 : PreviousNonSpace(tokens, column - 1);
+            var alias = dot < 0 ? -1 : PreviousNonSpace(tokens, dot - 1);
+            return 0 <= alias && tokens[dot].IsSymbol(".") && tokens[column].IsIdentifier && tokens[alias].IsIdentifier ? alias : -1;
+        }
+
+        static readonly HashSet<string> _comparisonSymbols = new() { "=", "<>", "!=", "<", ">", "<=", ">=" };
+
+        //index を囲むいちばん内側の開き括弧 (無ければ -1)
+        static int EnclosingOpen(List<Token> tokens, int index)
+        {
+            var depth = 0;
+            for (var i = index - 1; 0 <= i; i--)
+            {
+                if (tokens[i].IsSymbol(")")) depth++;
+                else if (tokens[i].IsSymbol("("))
+                {
+                    if (depth == 0) return i;
+                    depth--;
+                }
+            }
+            return -1;
+        }
+
         static int MatchingOpen(List<Token> tokens, int close)
         {
             for (int i = close, depth = 0; 0 <= i; i--)
@@ -158,6 +231,17 @@ namespace NetSuite.Mock
             if (tokens.Any(e => e.IsSymbol(";"))) throw new MockSqlException("Only a single statement is allowed.");
             //SuiteQL は NUMTODSINTERVAL を受け付けない (実物で 400。日時には日数の数を足す)
             if (tokens.Any(e => e.IsWord("numtodsinterval"))) throw new MockSqlException("NUMTODSINTERVAL is not supported.");
+            CheckExtractUtcComparisons(tokens);
+            //SuiteQL は派生表 (括弧の中の select) の order by を受け付けない (実物で 400。分析関数の OVER (ORDER BY ...) は受け付ける)
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsWord("order")) continue;
+                var by = NextNonSpace(tokens, i + 1);
+                if (by < 0 || !tokens[by].IsWord("by")) continue;
+                var open = EnclosingOpen(tokens, i);
+                var head = open < 0 ? -1 : NextNonSpace(tokens, open + 1);
+                if (0 <= head && tokens[head].IsWord("select")) throw new MockSqlException("ORDER BY in a subquery is not supported.");
+            }
 
             for (var i = 0; i < tokens.Count; i++)
             {
@@ -191,7 +275,8 @@ namespace NetSuite.Mock
             if (count != parameterCount)
                 throw new MockSqlException($"The query has {count} parameter marker(s) but {parameterCount} parameter value(s) were given.");
 
-            tokens = RewriteRowNum(tokens);
+            //ROWNUM は受け付けない (派生表を ROWNUM で絞る形は実物が断る。コネクターは出さず、上位 N 件は ROW_NUMBER() OVER (ORDER BY ...) で書く)
+            if (tokens.Any(e => e.IsWord("rownum"))) throw new MockSqlException("ROWNUM is not supported.");
             tokens = RewriteIntervals(tokens);
             tokens = RewriteDisplayNames(tokens);
             tokens = AddOracleNullOrdering(tokens);
@@ -225,40 +310,6 @@ namespace NetSuite.Mock
                 i += replaced.Count - 1;
             }
             return tokens;
-        }
-
-        //select * from (<Q>) where ROWNUM <= N → <Q> limit N (並べたあとの上位 N 行)
-        static List<Token> RewriteRowNum(List<Token> tokens)
-        {
-            while (true)
-            {
-                var index = tokens.FindIndex(e => e.IsWord("rownum"));
-                if (index < 0) return tokens;
-
-                var where = PreviousNonSpace(tokens, index - 1);
-                var close = where < 0 ? -1 : PreviousNonSpace(tokens, where - 1);
-                var op = NextNonSpace(tokens, index + 1);
-                var number = op < 0 ? -1 : NextNonSpace(tokens, op + 1);
-                if (where < 0 || close < 0 || op < 0 || number < 0 || !tokens[where].IsWord("where") || !tokens[close].IsSymbol(")") ||
-                    !(tokens[op].IsSymbol("<=") || tokens[op].IsSymbol("<")) || tokens[number].Kind != Kind.Number)
-                    throw new MockSqlException("ROWNUM is supported only in the form: select * from (...) where ROWNUM <= n");
-                var open = MatchingOpen(tokens, close);
-                var from = PreviousNonSpace(tokens, open - 1);
-                var star = from < 0 ? -1 : PreviousNonSpace(tokens, from - 1);
-                var select = star < 0 ? -1 : PreviousNonSpace(tokens, star - 1);
-                if (select < 0 || !tokens[from].IsWord("from") || !tokens[star].IsSymbol("*") || !tokens[select].IsWord("select"))
-                    throw new MockSqlException("ROWNUM is supported only in the form: select * from (...) where ROWNUM <= n");
-
-                var limit = long.Parse(tokens[number].Raw, CultureInfo.InvariantCulture);
-                if (tokens[op].IsSymbol("<")) limit--;
-                var replacement = tokens.GetRange(open + 1, close - open - 1);
-                replacement.Add(new(Kind.Space, " "));
-                replacement.Add(new(Kind.Word, "limit"));
-                replacement.Add(new(Kind.Space, " "));
-                replacement.Add(new(Kind.Number, Math.Max(0, limit).ToString(CultureInfo.InvariantCulture)));
-                tokens.RemoveRange(select, number - select + 1);
-                tokens.InsertRange(select, replacement);
-            }
         }
 
         //日数の数の分母 → 単位 (NS_ADD_INTERVAL に渡す)

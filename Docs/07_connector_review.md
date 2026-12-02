@@ -1,5 +1,7 @@
 # Codeer.LowCode.Blazor.Connectors.NetSuite 公開版レビュー
 
+> 当時の構成 (NetSuiteDbAccessor / SuiteQlTranslator) に対するレビューの記録。その後 NetSuiteConnector / SuiteQlBuilder に置き換えた。
+
 レビュー日　2026-11-16　／　対象　main の `a9d3991a0a33a2e6b5173f13a01e184054f30923`  
 対象範囲　README、Docs/NetSuite.md、Server、Designer、Example（Cookieホスト）、Mock・結合・ブラウザー試験のソース。リンクはすべて確認した版に固定した。[対象コミット][commit]
 

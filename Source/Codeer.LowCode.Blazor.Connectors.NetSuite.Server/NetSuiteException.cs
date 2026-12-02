@@ -40,13 +40,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public string ErrorPath { get; } = string.Empty;
 
         /// <summary>
-        /// 1 回の一括の追加で、このエラーの前に作れたレコードの internal ID (作った順)。作成済みのレコードは残っている。
-        /// このエラーになったレコードは作られていない (<see cref="Kind"/> が <see cref="NetSuiteErrorKind.WriteResultUnknown"/> なら作られたかどうか分からない)、
-        /// その後ろのレコードは送っていない。一括の追加でなければ空。
-        /// </summary>
-        public IReadOnlyList<string> CreatedIds { get; } = Array.Empty<string>();
-
-        /// <summary>
         /// 添付ファイルの処理 (ファイルの登録・添付・外す) の途中で失敗したとき、保存 (作成・更新) まで済んだレコードの internal ID。
         /// レコードの項目は保存済みで、添付はこのエラーの前に済んだ分だけが反映されている。添付の処理の失敗でなければ null。
         /// </summary>
@@ -62,19 +55,6 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             : base(message, innerException)
         {
             Kind = kind;
-        }
-
-        //一括の追加の途中の失敗 (失敗の中身は innerException と同じ。作れたレコードの ID を足す)
-        internal NetSuiteException(string message, NetSuiteException innerException, IReadOnlyList<string> createdIds)
-            : base(message, innerException)
-        {
-            Kind = innerException.Kind;
-            StatusCode = innerException.StatusCode;
-            ErrorCode = innerException.ErrorCode;
-            ErrorPath = innerException.ErrorPath;
-            CreatedIds = createdIds;
-            RecordId = innerException.RecordId;
-            UnattachedFileIds = innerException.UnattachedFileIds;
         }
 
         //添付の処理の途中の失敗 (失敗の中身は innerException と同じ。保存済みのレコードと添付できなかったファイルを足す)

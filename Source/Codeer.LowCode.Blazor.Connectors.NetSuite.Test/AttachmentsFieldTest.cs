@@ -17,7 +17,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
 
         [Test]
         public void サーバーが名前で見る型の名前と一致する()
-            => Assert.That(typeof(NetSuiteAttachmentsFieldDesign).FullName, Is.EqualTo(NetSuiteDbAccessor.AttachmentsFieldDesignTypeFullName));
+            => Assert.That(typeof(NetSuiteAttachmentsFieldDesign).FullName, Is.EqualTo(NetSuiteAttachments.AttachmentsFieldDesignTypeFullName));
 
         [Test]
         public void デザインとデータはJSONで型ごと往復する()

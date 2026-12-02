@@ -225,7 +225,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 //手で直したファイルの null (要素・Fields) は無いものとして読む
                 if (string.IsNullOrEmpty(record?.Name)) continue;
                 //明細の表は、transactionline の行がその明細の行になるものだけ (前の版が書いたほかの明細の表は読まない)
-                if (record.Parent != null && !string.Equals(SuiteQlTranslator.GetLineSublist(record.Parent), record.Sublist, StringComparison.OrdinalIgnoreCase)) continue;
+                if (record.Parent != null && !string.Equals(SuiteQl.GetLineSublist(record.Parent), record.Sublist, StringComparison.OrdinalIgnoreCase)) continue;
                 var definition = new NetSuiteRecordDefinition { Name = record.Name, LineParent = record.Parent, LineSublist = record.Sublist };
                 //添付の仮想の列はファイルに持たない (書かれていても読まず、読むたびに取引に足す)
                 foreach (var field in (record.Fields ?? new()).Where(e => !string.IsNullOrEmpty(e?.Name) && e.Kind != NetSuiteFieldKind.Attachments)) definition.Fields.Add(FromFieldData(field));

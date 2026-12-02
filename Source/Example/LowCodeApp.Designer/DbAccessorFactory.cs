@@ -10,6 +10,6 @@ namespace LowCodeApp.Designer
     {
         //NetSuite のデータソースはコネクターが、それ以外は DbAccessor が受け持つ
         public IDbAccessor Create(DataSource[] dataSources)
-            => NetSuiteDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+            => new DbAccessor(dataSources) { Connectors = NetSuiteDesignerInitializer.CreateConnectors(dataSources) };
     }
 }

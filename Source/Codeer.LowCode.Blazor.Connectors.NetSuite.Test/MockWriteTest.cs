@@ -1,6 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Match;
@@ -31,6 +32,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         Task<List<ModuleSubmitResult>> SubmitAsync(ModuleSubmitData data) => _h.IO.SubmitWithTransactionAsync(new() { data });
+
+        IDataSourceConnector Connector => _h.Accessor.GetConnector(TestConnections.DataSourceName)!;
+
+        static List<ConnectorColumnValue> Values(params (string Column, object? Value)[] values) => values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList();
+
+        //コネクターへの作成・更新・削除 (本体の保存を通さずに、渡す部品を決めて確かめるとき)
+        async Task<string> InsertAsync(string table, params (string Column, object? Value)[] values)
+            => (string)(await Connector.InsertAsync(new ConnectorInsertCommand { TableName = table, Values = Values(values), KeyColumnNames = { "id" } })).KeyValues.Single()!;
+
+        async Task<bool> UpdateAsync(string table, string id, params (string Column, object? Value)[] values)
+            => (await Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = table, Values = Values(values), Key = Values(("id", id)) })).IsUpdated;
+
+        Task DeleteAsync(string table, string id)
+            => Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = table, Key = Values(("id", id)) });
 
         static T? Field<T>(ModuleData data, string name) where T : FieldDataBase
             => data.Fields.TryGetValue(name, out var value) ? (T)value : null;
@@ -88,7 +103,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(rest["startDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04"));
             Assert.That(rest["lastModifiedDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04T05:06:07Z"));
             Assert.That(rest["subsidiary"]!.ToJsonString(), Is.EqualTo("""{"id":"3"}"""));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+            Assert.That(_h.Accessor.SqlCalls, Is.Empty);
         }
 
         [Test]
@@ -108,9 +123,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public void 必須の項目が無い作成はNetSuiteExceptionのInvalidRequestで項目の名前が付く()
         {
-            var args = new Dictionary<string, object?> { [":p0"] = "x@example.com", [":returning_id"] = null };
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() =>
-                _h.Accessor.InsertAsync(TestConnections.DataSourceName, "BEGIN INSERT INTO \"customer\"(\"email\") VALUES (:p0) RETURNING \"id\" INTO :returning_id; END;", args));
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => InsertAsync("customer", ("email", "x@example.com")));
 
             Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
             Assert.That(ex.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
@@ -150,6 +163,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         // ---------------------------------------------------------------- 更新・空にする
+
+        [Test]
+        public async Task 変える項目の無い更新は行があればtrueで無ければfalse_何も送らない()
+        {
+            Assert.That(await UpdateAsync("customer", "1"), Is.True);
+            Assert.That(await UpdateAsync("customer", "999999"), Is.False);
+            Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Patch), Is.Empty);
+        }
 
         [Test]
         public async Task 更新は送った項目だけを変える()
@@ -291,8 +312,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             await _h.DisposeAsync();
             _h = await StartRequiredAsync();
 
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName,
-                $"update \"required\" set \"{column}\"=:p0 where \"id\"=:pid0", new Dictionary<string, object?> { [":p0"] = null, [":pid0"] = "1" }));
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => UpdateAsync("required", "1", (column, null)));
 
             Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
             Assert.That(ex.ErrorCode, Is.EqualTo("USER_ERROR"));
@@ -326,10 +346,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 選択肢の項目は内部の値をidで書き_読むと内部の値と表示名()
         {
-            var result = await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "update \"customer\" set \"emailpreference\"=:p0 where \"id\"=:pid0",
-                new Dictionary<string, object?> { [":p0"] = "_default", [":pid0"] = "3" });
+            var result = await UpdateAsync("customer", "3", ("emailpreference", "_default"));
 
-            Assert.That(result, Is.EqualTo(1));
+            Assert.That(result, Is.True);
             Assert.That(_h.Recorder.Requests.Single(e => e.Method == HttpMethod.Patch).Body, Is.EqualTo("""{"emailPreference":{"id":"_default"}}"""));
             var rest = (await GetRestRecordAsync("customer", "3"))!;
             Assert.That(rest["emailPreference"]!.ToJsonString(), Is.EqualTo("""{"id":"_default","refName":"Default"}"""));
@@ -338,18 +357,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         [Test]
         public async Task 読み取り専用の項目は作成では送らず_更新ではエラーで要求を送らない()
         {
-            var args = new Dictionary<string, object?> { [":p0"] = "Read Only Works", [":p1"] = "2", [":p2"] = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
-            var id = await _h.Accessor.InsertAsync(TestConnections.DataSourceName,
-                "BEGIN INSERT INTO \"customer\"(\"companyname\",\"subsidiary\",\"datecreated\") VALUES (:p0,:p1,:p2) RETURNING \"id\" INTO :returning_id; END;", args);
+            var id = await InsertAsync("customer", ("companyname", "Read Only Works"), ("subsidiary", "2"), ("datecreated", new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
 
             var post = _h.Recorder.Requests.Single(e => e.Method == HttpMethod.Post && e.Path == "/services/rest/record/v1/customer");
             Assert.That(post.Body, Is.EqualTo("""{"companyName":"Read Only Works","subsidiary":{"id":"2"}}"""));
             Assert.That(id, Is.Not.Empty);
 
             _h.Recorder.Clear();
-            var ex = Assert.ThrowsAsync<NetSuiteException>(() => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName,
-                "update \"customer\" set \"companyname\"=:p0,\"datecreated\"=:p1 where \"id\"=:pid0",
-                new Dictionary<string, object?> { [":p0"] = "X", [":p1"] = new DateTime(2020, 1, 1), [":pid0"] = "1" }))!;
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => UpdateAsync("customer", "1", ("companyname", "X"), ("datecreated", new DateTime(2020, 1, 1))))!;
             Assert.That((ex.Kind, ex.Message), Is.EqualTo((NetSuiteErrorKind.InvalidRequest, "Field 'dateCreated' of NetSuite record type 'customer' is read-only and cannot be written.")));
             Assert.That(_h.Recorder.Requests.Where(e => e.Method == HttpMethod.Patch), Is.Empty);
         }
@@ -379,14 +394,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         // ---------------------------------------------------------------- 無い Id
 
         [Test]
-        public async Task 無いIdの更新と削除は0件()
+        public async Task 無いIdの更新は書けなかったを返し削除はエラーにしない()
         {
-            var update = await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "update \"customer\" set \"companyname\"=:p0 where \"id\"=:pid0",
-                new Dictionary<string, object?> { [":p0"] = "X", [":pid0"] = "999" });
-            var delete = await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, "delete from \"customer\" where \"id\"=:pid0",
-                new Dictionary<string, object?> { [":pid0"] = "999" });
+            var update = await UpdateAsync("customer", "999", ("companyname", "X"));
+            await DeleteAsync("customer", "999");
 
-            Assert.That((update, delete), Is.EqualTo((0, 0)));
+            Assert.That(update, Is.False);
         }
 
         [Test]

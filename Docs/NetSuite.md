@@ -44,14 +44,14 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
   "DataSources": [
     {
       "Name": "NetSuite",
-      "DataSourceType": "Oracle",
+      "DataSourceType": "Connector",
       "ConnectionString": "Provider=NetSuite;ServiceUrl=https://1234567.suitetalk.api.netsuite.com;ClientId=xxxxxxxx;CertificateId=xxxxxxxx;PrivateKeyPath=C:\\keys\\netsuite.pem"
     }
   ]
 }
 ```
 
-`DataSourceType` は `Oracle` にします。
+`DataSourceType` は `Connector` (DB ではないデータソース) にします。
 
 | キー | 必須 | 内容 |
 |---|---|---|
@@ -86,20 +86,23 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
 
 ### アプリ (サーバー)
 
-`ModuleDataIO` に渡す `IDbAccessor` を `NetSuiteDbAccessor` で包みます。
+`ModuleDataIO` に渡す `DbAccessor` の `Connectors` に、NetSuite のコネクター (`NetSuiteConnector`) を渡します。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 
-DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
-var netSuite = new NetSuiteDbAccessor(DbAccess, NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources),
-    NetSuiteMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory));
-ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, netSuite, TemporaryFileManager);
+var metadataFile = NetSuiteMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);
+DbAccess = new DbAccessor(SystemConfig.Instance.DataSources)
+{
+    Connectors = NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray(),
+};
+ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, DbAccess, TemporaryFileManager);
 ```
 
 ### デザイナ
 
-`IDbAccessorFactory` の実装で `IDbAccessor` を包みます。
+`IDbAccessorFactory` の実装で `DbAccessor` の `Connectors` にコネクターを渡します。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Designer;
@@ -107,7 +110,7 @@ using Codeer.LowCode.Blazor.Connectors.NetSuite.Designer;
 public class DbAccessorFactory : IDbAccessorFactory
 {
     public IDbAccessor Create(DataSource[] dataSources)
-        => NetSuiteDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+        => new DbAccessor(dataSources) { Connectors = NetSuiteDesignerInitializer.CreateConnectors(dataSources) };
 }
 ```
 
@@ -122,7 +125,7 @@ protected override void OnStartup(StartupEventArgs e)
 }
 ```
 
-NetSuite 以外のデータソースは、包んだ `DbAccessor` がこれまでどおり処理します。
+NetSuite 以外のデータソースは、`DbAccessor` がこれまでどおり処理します。
 
 組み込んだデザイナの見本は [Source/Example/LowCodeApp.Designer](../Source/Example/LowCodeApp.Designer) にあります (`App.xaml.cs` と `DbAccessorFactory.cs`)。
 
@@ -176,8 +179,8 @@ NetSuite 以外のデータソースは、包んだ `DbAccessor` がこれまで
   新規では送りません (値があっても無視します)。更新でその項目を変えると、NetSuite に送る前にエラーになります。画面ではフィールドを読み取り専用にしてください
 - 明細 (サブリスト) は親のレコードの列 1 つになります (下記)。住所などのサブレコード・複数選択の項目は列になりません。
 - 使う項目だけをフィールドにしてください。フィールドにしていない項目は読みも書きもしません。
-- NetSuite で必須の項目も、列としては空を許す形で見えます。必須かどうかは保存のときに NetSuite が確かめ、足りなければ保存がエラーになります。
-  画面で先に止めたいときは、フィールドを必須にしてください。
+- NetSuite で必須の項目は、必須の列として見えます。デザイナでフィールドを作ると必須が提案されます。
+  足りないまま保存すると NetSuite が確かめてエラーになります。
 
 ### 明細 (サブリスト)
 
@@ -292,7 +295,7 @@ SuiteQL の取引の明細の表 (`transactionline`) を読みます。
 画面 (Client) のプロジェクトに `Codeer.LowCode.Blazor.Connectors.NetSuite` を追加し、
 
 1. 起動時に `NetSuiteFieldsInitializer.Initialize()` を呼ぶ (クライアントとサーバーの両方。デザインを読む前。デザイナは `NetSuiteDesignerInitializer.Initialize` が呼ぶ)
-2. コントローラーから `NetSuiteDbAccessor` を使えるようにする (例: `DataService` に `NetSuiteDbAccessor` のプロパティ)
+2. コントローラーからコネクターを渡した `DbAccessor` を使えるようにする (例: `DataService` のプロパティ)
 3. ダウンロードの口を `NetSuiteAttachmentsFieldDesign.DownloadUrl` (`api/netsuite/attachments/download`) に置く。クエリは `module`・`id`・`field`・`fileId`
 
 ```csharp
@@ -301,7 +304,7 @@ SuiteQL の取引の明細の表 (`transactionline`) を読みます。
 public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field, string? fileId)
 {
     //読めるかの判定 (レコード・フィールドの権限・その取引のファイルか) は GetAttachmentAsync が持つ。読めなければ null
-    var file = await _dataService.NetSuite.GetAttachmentAsync(_dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
+    var file = await NetSuiteAttachments.GetAttachmentAsync(_dataService.DbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field, fileId);
     if (file == null) return NotFound();
     Response.Headers.XContentTypeOptions = "nosniff";
     return File(file.Content, "application/octet-stream", file.FileName);
@@ -394,12 +397,11 @@ NetSuite でログインした人の従業員の internal ID が、どれかの�
 - モジュールは読むだけにします (CanCreate / CanUpdate / CanDelete をオフ)。従業員の登録・無効化は NetSuite でします
 - NetSuite のデータソースのロールに従業員を読む権限が要ります (ログインする人のロールではありません)。権限が無いと、メタ情報に `employee` が入りません
 - パスワードのログインはできません。管理者もパスワードでは入れないので、最初から NetSuite でログインできる人をそろえておきます
-- セッションの失効 (DbColumnSessionStamp) は使えません (ログインの仕組みがセッションの印の列を DB に直接つないで扱うため)
+- セッションの失効 (DbColumnSessionStamp) は使えません (ログインの仕組みは、NetSuite のようなコネクターのデータソースではユーザーの行を読むことだけに対応していて、セッションの印には対応していません。契約で選ぶとエラーになります)
 
 **ホストの結線**: ログインの仕組み (Extras の `LoginAccountStore`) は、ユーザーの行をモジュールの読み書きを通さずに、ホストから渡された `IDbAccessor` で読みます。
-方式 2 では、そこに `NetSuiteDbAccessor` で包んだもの (`ModuleDataIO` に渡すのと同じもの) を渡してください。包む前の `DbAccessor` を渡すと、NetSuite のデータソースを DB として開こうとしてログインが失敗します。
-`Source/Example` では `DataService` に包んだもの (`ModuleDbAccess`) を持たせ、`ModuleDataIO`・ログイン (パスワード・外部ログイン・Cookie の照合)・Extras の機能に渡しています。
-一時ファイルの管理など DB を直接扱うところには、包む前の `DbAccess` を渡したままにします。
+方式 2 では、そこに NetSuite のコネクターを渡した `DbAccessor` (`ModuleDataIO` に渡すのと同じもの) を渡してください。コネクターを渡していない `DbAccessor` を渡すと、NetSuite のデータソースを DB として開こうとしてログインが失敗します。
+`Source/Example` では `DataService` にコネクターを渡した `DbAccess` を 1 つだけ持たせ、`ModuleDataIO`・ログイン (パスワード・外部ログイン・Cookie の照合)・Extras の機能・一時ファイルの管理に渡しています。
 
 ログインに使う従業員と、データソースの M2M の設定 (インテグレーションの Entity とロール) は別のものです。
 NetSuite への読み書きは、ログインした従業員ではなく、データソースの M2M の Entity とロールの権限で行われます。
@@ -428,11 +430,12 @@ NetSuite への読み書きは、ログインした従業員ではなく、デ�
 - **NetSuite への保存はレコード 1 件ごとに確定します。** 同じ保存の中のほかの処理が失敗しても戻りません。
   1 回の保存で NetSuite のレコードを複数書く画面や、NetSuite と DB を一緒に書く画面は、途中まで保存された状態が起こりえます
   (保存がデータソースごとに確定するのは、DB のデータソースを 2 つ使うときと同じです)。そろっていないと困る組み合わせは、画面を分けてください。
-- 一括の追加は 1 件ずつ作ります。途中で失敗したときは、エラーのメッセージに作成済みの件数と internal ID・失敗した 1 件 (結果が分からないときはそう書きます)・送っていない件数が入り、
-  `NetSuiteException.CreatedIds` に作成済みの internal ID が入ります (作成済みのレコードは残ります)。照合してから続きを保存してください。
-  Example は、本番ではこれを定型の文言 (作成済みの internal ID と、照合用のリクエスト Id つき) にして画面に出します
+- 複数のレコードの追加も 1 件ずつ作ります。保存が途中で失敗したときは、NetSuite に書き込み済みのレコード (モジュール・Id・追加 / 更新 / 削除) が保存の結果に載ります
+  (書き込み済みのレコードは残ります。`ModuleSubmitResult.UnrevertedRecords`。画面には送りません)。利用者向けの文言はホストが作ります。
+  `Source/Example` の `ExceptionHandlerUtils` は、エラーのメッセージに「次のレコードは NetSuite に書き込み済みです (取り消されません): Customer 501 (追加)」のように書き添えます。照合してから続きを保存してください
 - 読み取り専用の項目は、新規では送らず、更新で変えると NetSuite に送る前にエラーにします。明細の行の読み取り専用の項目は、新規でも更新でも送りません (エラーにしません)。
-- **Id 以外の条件が付いた更新・削除 (データの書き込み条件など) は、先に読んで条件に合うかを確かめてから、Id を指定して書きます。**
+- **書き込みの条件は、先に読んで条件に合うかを確かめてから、Id を指定して書きます。** データの書き込み条件 (DataWriteCondition) は保存の前にレコードを読んで確かめ、
+  論理削除のモジュールの更新は「削除済みでない」ことを読んで確かめます。削除は Id だけで行います。
   確かめてから書くまでの間に NetSuite でデータが変わると、条件に合わなくなったレコードにも書きます (保存の時点で条件に合うことは保証しません)。
   「承認の前だけ編集できる」のように保存の時点で条件に合うことが必要な画面は、NetSuite 側 (ワークフロー・スクリプト・ロールの権限) で書き込みを止めるか、編集できないようにしてください。
   Id だけを指定する普通の更新・削除は先に読みません
@@ -458,8 +461,7 @@ NetSuite への読み書きは、ログインした従業員ではなく、デ�
 | `WriteResultUnknown` | 書き込みを送ったが、実行されたかどうかが分からない (応答を受け取れなかった・503 以外のサーバー側の失敗が返った) |
 
 読み出しは一時的な失敗 (制限超過・障害) を時間を置いて 3 回までやり直します。書き込みは、実行されていないことが確かな失敗だけをやり直します。
-一括の追加の途中で失敗したときは、`CreatedIds` に作成済みの internal ID が入ります (`Kind` などは失敗した 1 件のもの)。
-レコードは保存したがファイルの添付が途中で失敗したときは、`RecordId` と `UnattachedFileIds` が入ります (上の「取引の添付ファイル」)。一括の追加では、そのレコードも `CreatedIds` に入ります。
+レコードは保存したがファイルの添付が途中で失敗したときは、`RecordId` と `UnattachedFileIds` が入ります (上の「取引の添付ファイル」)。
 
 例外のメッセージは英語で、項目名やレコードの種別を含みます。本番の画面には出さず、`Kind` を見て利用者向けの文言にしてください (例は Example の `ExceptionHandlerUtils`)。
 
