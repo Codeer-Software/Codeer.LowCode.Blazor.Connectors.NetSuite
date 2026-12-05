@@ -1,5 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.Server;
 using Codeer.LowCode.Blazor.DataIO.Connectors;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.DesignLogic.Check;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
@@ -43,6 +45,68 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
             _environment = designerEnvironment;
             designerEnvironment.AddMainMenu(() => UpdateMetadata(designerEnvironment), "Tools",
                 IsJapanese ? "NetSuite のメタ情報を更新" : "Update NetSuite Metadata");
+            designerEnvironment.AddCustomDesignCheckHandler(() => CheckMetadata(designerEnvironment));
+        }
+
+        //メタ情報が無い (表が 1 つも読めない) NetSuite のデータソースを使うモジュールがあれば、直し方を伝える
+        //(本体のチェックは「テーブルが存在しません」とだけ言うので、何をすればよいかが分からない)
+        static List<DesignCheckInfo> CheckMetadata(DesignerEnvironment environment)
+        {
+            var result = new List<DesignCheckInfo>();
+            if (string.IsNullOrEmpty(GetProjectDirectory())) return result;
+            var used = environment.GetDesignData().Modules.ToList().Select(e => e.DataSourceName).ToHashSet();
+            foreach (var dataSource in environment.GetDesignerSettings().DataSources)
+            {
+                var settings = ReadSettings(dataSource, out var error);
+                if (!used.Contains(dataSource.Name)) continue;
+                if (error != null) { result.Add(CreateSettingsError(dataSource.Name, error)); continue; }
+                if (settings == null) continue;
+                if (0 < environment.GetDbInfo(dataSource.Name).Count) continue;
+                result.Add(new AppSettingsDesignCheckInfo
+                {
+                    Message = IsJapanese
+                        ? $"NetSuite のデータソース '{dataSource.Name}' のメタ情報がありません。メニューの Tools > NetSuite のメタ情報を更新 を実行してください。"
+                        : $"There is no NetSuite metadata for the data source '{dataSource.Name}'. Run Tools > Update NetSuite Metadata.",
+                });
+            }
+            return result;
+        }
+
+        //データソースの設定を読む。NetSuite のデータソースでなければ null。接続文字列が誤っていれば null を返し、error に理由 (検証の文言。API キー・パスワード・鍵は入らない)
+        static NetSuiteConnectionSettings? ReadSettings(DataSource dataSource, out string? error)
+        {
+            error = null;
+            try
+            {
+                var settings = NetSuiteConnectionSettings.FromDataSource(dataSource);
+                //必須の項目・URL などの検証も通す (接続を作ると検証される)
+                if (settings != null) NetSuiteConnection.FromDataSources([dataSource]);
+                return settings;
+            }
+            catch (NetSuiteException e)
+            {
+                error = e.Message;
+                return null;
+            }
+        }
+
+        static DesignCheckInfo CreateSettingsError(string dataSourceName, string error)
+            => new AppSettingsDesignCheckInfo
+            {
+                Message = IsJapanese
+                    ? $"NetSuite のデータソース '{dataSourceName}' の接続文字列に誤りがあります: {error}"
+                    : $"The connection string of the NetSuite data source '{dataSourceName}' is invalid: {error}",
+            };
+
+        //接続文字列が誤っているデータソースは飛ばす (例外にするとプロジェクトを開いた時点でデザイナが止まる。誤りはデザインチェックとメタ情報の更新で伝える)
+        static List<NetSuiteConnection> GetValidConnections(IEnumerable<DataSource> dataSources)
+        {
+            var list = new List<NetSuiteConnection>();
+            foreach (var dataSource in dataSources)
+            {
+                if (ReadSettings(dataSource, out _) != null) list.AddRange(NetSuiteConnection.FromDataSources([dataSource]));
+            }
+            return list;
         }
 
         /// <summary>
@@ -54,7 +118,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
             var directory = GetProjectDirectory();
             if (string.IsNullOrEmpty(directory)) return [];
             var metadataFile = NetSuiteMetadataFile.FromProject(directory);
-            return NetSuiteConnection.FromDataSources(dataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray();
+            return GetValidConnections(dataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray();
         }
 
         static string? GetProjectDirectory()

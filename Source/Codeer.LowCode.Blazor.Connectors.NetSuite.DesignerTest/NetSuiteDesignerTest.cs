@@ -244,6 +244,124 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest
             Assert.That(File.ReadAllText(_project.MetadataFile), Does.Contain("custentity_sample_grade"));
         }
 
+        [Test]
+        public void DesignCheck_WithoutMetadataFile_ShowsUpdateGuide_AndDoubleClickDoesNotFail()
+        {
+            _project.WriteModule("Customer", "customer");
+            var designer = Launch();
+            designer.SuspendFileWatcher();
+            Thread.Sleep(2000);
+            Assert.That(designer.GetTables(DataSource), Is.Empty);
+
+            var check = designer.RunDesignCheck();
+            foreach (var e in check) TestContext.WriteLine("design check: " + e);
+            //本体の「表が無い」1 件と、データソースごとのメタ情報の更新の案内 (このコネクター) 1 件
+            Assert.That(check, Has.Count.EqualTo(2));
+            Assert.That(check, Has.One.Contains(" Customer: ").And.Contains("'customer'").And.Contains($"'{DataSource}'"));
+            Assert.That(check, Has.One.EqualTo("AppSettingsDesignCheckInfo : " + MissingMetadataMessage(DataSource))
+                .Or.EqualTo("AppSettingsDesignCheckInfo : " + MissingMetadataMessageEnglish(DataSource)));
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+
+            //メニューの Design Check と同じ入口で出力の一覧に出し、案内の行をダブルクリックする (位置を持たない指摘。全体設定のタブが開くだけで、エラーにならない)
+            var rows = designer.RunDesignCheckToOutput(2);
+            foreach (var e in rows) TestContext.WriteLine($"output: [{e.CheckerType}] [{e.Position}] {e.Detail}");
+            var index = rows.FindIndex(e => e.Detail == MissingMetadataMessage(DataSource) || e.Detail == MissingMetadataMessageEnglish(DataSource));
+            Assert.That(index, Is.GreaterThanOrEqualTo(0), "the guide is in the output");
+            Assert.That(rows[index].CheckerType, Is.EqualTo("AppSettings"));
+            Assert.That(rows[index].Position, Is.Empty);
+            Assert.That(designer.IsAppSettingsEditorOpen(), Is.False);
+            designer.DoubleClickOutputRow(index);
+            designer.WaitFor(designer.IsAppSettingsEditorOpen, Timeout, "app settings editor opened");
+            Thread.Sleep(1000);
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "no error modal by the double click");
+            Assert.That(designer.CurrentToast, Is.Null, "no error toast");
+            Assert.That(_mock.RequestCount, Is.EqualTo(0), "the design check must not call NetSuite");
+
+            //案内のとおりに Tools のメニューで更新すると、指摘は無くなる
+            UpdateMetadata(designer);
+            Assert.That(designer.RunDesignCheck(), Is.Empty);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+        }
+
+        [Test]
+        public void DesignCheck_WithMetadataFile_ShowsNoUpdateGuide()
+        {
+            _project.WriteModule("Customer", "customer");
+            var designer = Launch();
+            UpdateMetadata(designer);
+            Close(designer);
+            Assert.That(File.Exists(_project.MetadataFile), Is.True);
+
+            //保存したメタ情報のファイルで開き直す
+            designer = Launch();
+            Thread.Sleep(2000);
+            Assert.That(designer.GetTables(DataSource).Select(e => e.Name), Is.EquivalentTo(MockServer.DefaultTables));
+            Assert.That(designer.RunDesignCheck(), Is.Empty);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+        }
+
+        [Test]
+        public void DesignCheck_WithInvalidConnectionString_ShowsSettingsError_AndUpdateShowsError()
+        {
+            //必須の ClientId が無い接続文字列
+            _project.WriteConnectionString(_project.ConnectionString.Replace("ClientId=mock-client;", ""));
+            _project.WriteModule("Customer", "customer");
+            var designer = Launch();
+            designer.SuspendFileWatcher();
+            Thread.Sleep(2000);
+            Assert.That(designer.HasExited, Is.False, "the designer opens the project");
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "no modal when opening");
+            if (designer.CurrentToast != null)
+            {
+                var toast = designer.ReadCurrentToast();
+                TestContext.WriteLine($"toast when opening: [{(toast.IsSuccess ? "success" : "error")}] {toast.Message}");
+            }
+
+            var check = designer.RunDesignCheck();
+            foreach (var e in check) TestContext.WriteLine("design check: " + e);
+            //接続文字列の誤りが 1 件 (理由に項目名)。メタ情報の更新の案内は出さない (更新しても直らない)
+            var errors = check.Where(e => e.StartsWith("AppSettingsDesignCheckInfo : " + SettingsErrorPrefix(DataSource), StringComparison.Ordinal)
+                || e.StartsWith("AppSettingsDesignCheckInfo : " + SettingsErrorPrefixEnglish(DataSource), StringComparison.Ordinal)).ToList();
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors[0], Does.Contain("ClientId"));
+            Assert.That(check, Has.None.Contains(MissingMetadataMessage(DataSource)).And.None.Contains(MissingMetadataMessageEnglish(DataSource)));
+
+            //出力の一覧の行をダブルクリックしても、エラーにならない (全体設定のタブが開く)
+            var rows = designer.RunDesignCheckToOutput(check.Count);
+            foreach (var e in rows) TestContext.WriteLine($"output: [{e.CheckerType}] [{e.Position}] {e.Detail}");
+            var index = rows.FindIndex(e => e.Detail.StartsWith(SettingsErrorPrefix(DataSource), StringComparison.Ordinal) || e.Detail.StartsWith(SettingsErrorPrefixEnglish(DataSource), StringComparison.Ordinal));
+            Assert.That(index, Is.GreaterThanOrEqualTo(0));
+            Assert.That(rows[index].CheckerType, Is.EqualTo("AppSettings"));
+            designer.DoubleClickOutputRow(index);
+            designer.WaitFor(designer.IsAppSettingsEditorOpen, Timeout, "app settings editor opened");
+            Thread.Sleep(1000);
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "no error modal by the double click");
+
+            //Tools のメニューで更新しても落ちない (エラーのメッセージが出る)
+            designer.ClickExtensionMenu(UpdateMenu);
+            var message = designer.WaitForMessageWindowAndClose(Timeout);
+            TestContext.WriteLine("update error: " + message);
+            Assert.That(message, Does.Contain("ClientId"));
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+            Assert.That(File.Exists(_project.MetadataFile), Is.False);
+            Assert.That(_mock.RequestCount, Is.EqualTo(0));
+        }
+
+        static string SettingsErrorPrefix(string dataSource)
+            => $"NetSuite のデータソース '{dataSource}' の接続文字列に誤りがあります: ";
+
+        static string SettingsErrorPrefixEnglish(string dataSource)
+            => $"The connection string of the NetSuite data source '{dataSource}' is invalid: ";
+
+        static string MissingMetadataMessage(string dataSource)
+            => $"NetSuite のデータソース '{dataSource}' のメタ情報がありません。メニューの Tools > NetSuite のメタ情報を更新 を実行してください。";
+
+        static string MissingMetadataMessageEnglish(string dataSource)
+            => $"There is no NetSuite metadata for the data source '{dataSource}'. Run Tools > Update NetSuite Metadata.";
+
         sealed record FieldInfo(string Type, bool SaveAsUtc, bool IsRequired);
 
         //DbColumn → フィールド

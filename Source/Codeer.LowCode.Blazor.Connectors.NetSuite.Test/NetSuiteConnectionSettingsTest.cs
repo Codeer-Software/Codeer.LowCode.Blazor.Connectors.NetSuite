@@ -135,5 +135,34 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         {
             Assert.Throws<NetSuiteException>(() => new NetSuiteConnection(TestConnections.CreateSettings(e => e.ClientId = ""), new FakeNetSuite()));
         }
+
+        [Test]
+        public void Validate_タイムアウトの上限()
+        {
+            Assert.DoesNotThrow(() => TestConnections.CreateSettings(e => e.TimeoutSeconds = int.MaxValue / 1000).Validate());
+            var ex = Assert.Throws<NetSuiteException>(() => TestConnections.CreateSettings(e => e.TimeoutSeconds = int.MaxValue / 1000 + 1).Validate());
+            Assert.That(ex!.Message, Does.Contain("TimeoutSeconds must be 2147483 or less."));
+            //接続を作るときも HttpClient の ArgumentOutOfRangeException でなく NetSuiteException
+            Assert.Throws<NetSuiteException>(() => new NetSuiteConnection(TestConnections.CreateSettings(e => e.TimeoutSeconds = int.MaxValue), new FakeNetSuite()));
+            //接続文字列から読んだ値も同じ
+            var settings = NetSuiteConnectionSettings.FromDataSource(Source("Provider=NetSuite;ServiceUrl=https://x.suitetalk.api.netsuite.com;ClientId=c;CertificateId=cert-1;PrivateKey=k;TimeoutSeconds=2147484"))!;
+            Assert.Throws<NetSuiteException>(() => settings.Validate());
+        }
+
+        [TestCase("Provider=NetSuite;ServiceUrl=https://x.suitetalk.api.netsuite.com;CertificateId=cert-1;PrivateKey=k", "ClientId")]
+        [TestCase("Provider=NetSuite;ServiceUrl=http://x.suitetalk.api.netsuite.com;ClientId=c;CertificateId=cert-1;PrivateKey=k", "ServiceUrl")]
+        [TestCase("Provider=NetSuite;ServiceUrl=https://x.suitetalk.api.netsuite.com;ClientId=c;CertificateId=cert-1;PrivateKey=k;AttachmentFolderId=../1", "AttachmentFolderId")]
+        public void FromDataSourcesも誤った設定は例外(string connectionString, string property)
+        {
+            var dataSources = new[]
+            {
+                new DataSource { Name = "Other", DataSourceType = DataSourceType.Connector, ConnectionString = "Provider=Other" },
+                new DataSource { Name = "NS_Invalid", DataSourceType = DataSourceType.Connector, ConnectionString = connectionString },
+            };
+            var ex = Assert.Throws<NetSuiteException>(() => NetSuiteConnection.FromDataSources(dataSources));
+            Assert.That(ex!.Message, Does.Contain("NS_Invalid").And.Contain(property));
+            //何度呼んでも同じ (誤った設定の接続を覚えない)
+            Assert.Throws<NetSuiteException>(() => NetSuiteConnection.FromDataSources(dataSources));
+        }
     }
 }

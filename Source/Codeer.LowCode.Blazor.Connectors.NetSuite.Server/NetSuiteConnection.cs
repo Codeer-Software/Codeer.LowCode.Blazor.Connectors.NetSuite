@@ -28,12 +28,15 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         internal Func<TimeSpan, Task> Delay { get; set; } = Task.Delay;
         internal Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
 
-        /// <param name="handler">HTTP の送信を差し替えるとき (プロキシ・テスト)。null なら既定。</param>
+        /// <param name="handler">HTTP の送信を差し替えるとき (プロキシ・テスト)。null なら既定。要求を自分で送り直すハンドラーは渡さない (書き込みが二重に送られる・送ったかどうかの判定が狂う)。</param>
         public NetSuiteConnection(NetSuiteConnectionSettings settings, HttpMessageHandler? handler = null)
         {
             settings.Validate();
             Settings = settings;
-            _http = handler == null ? new HttpClient() : new HttpClient(handler, false);
+            //リダイレクトには従わない (書き込みが GET に化ける)。接続は数分で張り直す (DNS の変更に追従する)
+            _http = handler == null
+                ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+                : new HttpClient(handler, false);
             _http.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
             _concurrency = new SemaphoreSlim(settings.MaxConcurrency, settings.MaxConcurrency);
         }
@@ -483,7 +486,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         const int MaxAttempts = 4;
 
+        static bool IsRedirect(HttpResponseMessage response) => (int)response.StatusCode is >= 300 and < 400;
+
+        //リダイレクトには従わない (トークンの要求も同じ)。たいていは ServiceUrl の誤り
+        static NetSuiteException CreateRedirectException(HttpResponseMessage response)
+            => new($"NetSuite: the server returned a redirect (HTTP {(int)response.StatusCode}). Redirects are not followed and the request was not processed. Check that ServiceUrl is the SuiteTalk URL of the account.",
+                NetSuiteErrorKind.InvalidRequest, response.StatusCode, string.Empty, string.Empty);
+
+        const string TlsFailedMessage = "Could not establish a TLS connection to NetSuite, so nothing was sent. Check the certificates trusted by this machine and whether a proxy inspects the connection.";
+
+        //接続が出来る前の失敗 (名前の解決・接続・TLS・プロキシ)。要求は送られていない。HTTP の送信を差し替えたとき (テスト・プロキシ) など、分類の無い例外は「送られたかもしれない」として扱う
+        static bool IsNotSent(Exception e)
+            => e is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError };
+
         /// <summary>
+        /// つながる前の失敗 (名前の解決・接続・TLS) は何も送られていないので、書き込みでも「結果不明」にしない。TLS の失敗はやり直さない。リダイレクト (3xx) には従わずエラー。
         /// 認証を付けて送る。読み出し (isRead) は一時的な失敗をやり直す。書き込みは、実行されていないと分かる失敗 (401・429) だけやり直し、
         /// 送ったあと応答を受け取れなかった・サーバー側の失敗 (503 以外の 5xx) が返ったら「結果不明」にする (同じ作成をもう一度送らない)。
         /// </summary>
@@ -499,6 +516,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     HttpResponseMessage response;
                     using (var request = createRequest())
                     {
+                        //本文の無い POST には空の本文を付ける (送る内容は同じ = Content-Length: 0)。本文の無い要求は、送った後に応答なしで切られると .NET が自動で送り直すので、
+                        //添付の付け外しが 2 回以上動くことがある。本文があれば送り直されない
+                        if (request.Method == HttpMethod.Post && request.Content == null) request.Content = new ByteArrayContent([]);
                         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                         try
                         {
@@ -506,6 +526,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                         }
                         catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException || e is IOException)
                         {
+                            //TLS の握手が成り立たなかった (証明書を信頼できない・途中の機器が通信を差し替えている・バージョンの不一致)。要求もトークンも送られていない
+                            //本文の無い書き込み (削除。POST には上で空の本文を付けている) は、送った後の切断を .NET が自動で送り直すことがあり、その送り直しの接続の失敗がここに来る。「送られていない」と言い切れないので結果不明のままにする
+                            var isSentUncertain = !isRead && request.Content == null;
+                            if (!isSentUncertain && e is HttpRequestException && e.InnerException is System.Security.Authentication.AuthenticationException)
+                                throw new NetSuiteException(TlsFailedMessage, NetSuiteErrorKind.ServiceUnavailable, e);
+                            //書き込みでも、つながる前の失敗なら「結果不明」にしない (送られていない)
+                            if (!isRead && !isSentUncertain && IsNotSent(e))
+                                throw new NetSuiteException("Could not connect to NetSuite, so nothing was sent.", NetSuiteErrorKind.ServiceUnavailable, e);
                             if (!isRead)
                                 throw new NetSuiteException("The request was sent to NetSuite but no response was received. Whether it was processed is unknown. Check the record in NetSuite before retrying.", NetSuiteErrorKind.WriteResultUnknown, e);
                             if (attempt < MaxAttempts)
@@ -513,7 +541,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                                 await Delay(GetBackoff(attempt, null));
                                 continue;
                             }
-                            throw new NetSuiteException("Could not reach NetSuite: " + e.Message, NetSuiteErrorKind.ServiceUnavailable, e);
+                            //例外のメッセージにはホスト名 (アカウント ID) が入ることがあるので、詳細は InnerException だけに残す
+                            throw new NetSuiteException("Could not reach NetSuite (network error or timeout).", NetSuiteErrorKind.ServiceUnavailable, e);
                         }
                     }
 
@@ -521,6 +550,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
                     using (response)
                     {
+                        //書き込みへのリダイレクトは、処理の後に返ることもあるので「処理されていない」と言い切らない
+                        if (IsRedirect(response) && !isRead)
+                            throw new NetSuiteException($"NetSuite: the server returned a redirect (HTTP {(int)response.StatusCode}) to a write request. Whether it was processed is unknown. Check the record in NetSuite before retrying, and check that ServiceUrl is the SuiteTalk URL of the account.",
+                                NetSuiteErrorKind.WriteResultUnknown, response.StatusCode, string.Empty, string.Empty);
+                        if (IsRedirect(response)) throw CreateRedirectException(response);
                         if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshedToken)
                         {
                             //トークンが切れた・失効した。取り直して 1 回だけやり直す
@@ -629,10 +663,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 }
                 catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException || e is IOException)
                 {
-                    throw new NetSuiteException("Could not reach the NetSuite token endpoint: " + e.Message, NetSuiteErrorKind.ServiceUnavailable, e);
+                    //トークンを取る前なので、元の要求は送られていない
+                    if (e is HttpRequestException && e.InnerException is System.Security.Authentication.AuthenticationException)
+                        throw new NetSuiteException(TlsFailedMessage, NetSuiteErrorKind.ServiceUnavailable, e);
+                    throw new NetSuiteException("Could not reach the NetSuite token endpoint (network error or timeout), so nothing was sent.", NetSuiteErrorKind.ServiceUnavailable, e);
                 }
                 using (response)
                 {
+                    if (IsRedirect(response)) throw CreateRedirectException(response);
                     if (!response.IsSuccessStatusCode)
                     {
                         var inner = await CreateExceptionAsync(response);

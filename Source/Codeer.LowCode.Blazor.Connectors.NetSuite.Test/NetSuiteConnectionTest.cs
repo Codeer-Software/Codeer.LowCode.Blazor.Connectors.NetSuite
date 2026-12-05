@@ -373,6 +373,254 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(_delays, Has.Count.EqualTo(3));
         }
 
+        // ---------------------------------------------------------------- つながる前の失敗・TLS の失敗
+
+        const string NotSentMessage = "Could not connect to NetSuite, so nothing was sent.";
+        const string TlsFailedMessage = "Could not establish a TLS connection to NetSuite, so nothing was sent.";
+
+        //.NET の例外のメッセージにはホスト名 (アカウント ID) が入ることがある
+        const string HostInMessage = "1234567.suitetalk.api.netsuite.com:443";
+
+        static HttpRequestException TlsFailure()
+            => new("The SSL connection could not be established, see inner exception. (" + HostInMessage + ")",
+                new System.Security.Authentication.AuthenticationException("The remote certificate is invalid according to the validation procedure."));
+
+        //本文のある書き込み (作成・更新・ファイルの登録・添付の付け外し = 空の本文を付けた POST) と、本文の無い書き込み (削除)
+        static readonly string[] WritesWithBody = { "POST", "PATCH", "UPLOAD", "ATTACH", "DETACH" };
+        static readonly string[] WritesWithoutBody = { "DELETE" };
+
+        static Task AnyWriteAsync(NetSuiteConnection connection, string kind) => kind switch
+        {
+            "UPLOAD" => connection.UploadFileAsync("100", "a.txt", "text/plain", Encoding.UTF8.GetBytes("abc")),
+            "ATTACH" => connection.AttachFileAsync("salesorder", "5", "77"),
+            "DETACH" => connection.DetachFileAsync("salesorder", "5", "77"),
+            _ => WriteAsync(connection, kind),
+        };
+
+        //トークン・SuiteQL 以外の要求 (書き込み)
+        static Func<RecordedRequest, bool> AnyWrite => e => !e.IsToken && !e.IsSuiteQl;
+
+        [Test]
+        public void 本文のある書き込みでつながる前に失敗したら何も送っていないのでServiceUnavailable(
+            [Values(HttpRequestError.NameResolutionError, HttpRequestError.ConnectionError, HttpRequestError.SecureConnectionError, HttpRequestError.ProxyTunnelError)] HttpRequestError error,
+            [ValueSource(nameof(WritesWithBody))] string kind)
+        {
+            _fake.Throw(AnyWrite, () => new HttpRequestException(error, "failed (" + HostInMessage + ")"), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => AnyWriteAsync(Create(), kind));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Is.EqualTo(NotSentMessage));
+            Assert.That(ex.InnerException, Is.TypeOf<HttpRequestException>());
+            //書き込みはやり直さない
+            Assert.That(_fake.ApiRequests, Has.Count.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void 本文の無い書き込みはつながる前の失敗でも送られたかもしれないので結果不明(
+            [Values(HttpRequestError.NameResolutionError, HttpRequestError.ConnectionError, HttpRequestError.SecureConnectionError, HttpRequestError.ProxyTunnelError)] HttpRequestError error,
+            [ValueSource(nameof(WritesWithoutBody))] string kind)
+        {
+            //本文の無い要求は、送った後に切られると .NET が自動で送り直し、その接続の失敗がつながる前の失敗として上がってくることがある
+            _fake.Throw(AnyWrite, () => new HttpRequestException(error, "failed (" + HostInMessage + ")"), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => AnyWriteAsync(Create(), kind));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.WriteResultUnknown));
+            Assert.That(ex.Message, Does.Not.Contain("nothing was sent").And.Not.Contain("1234567"));
+            Assert.That(ex.InnerException, Is.TypeOf<HttpRequestException>());
+            Assert.That(_fake.ApiRequests, Has.Count.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        static IEnumerable<TestCaseData> UnclassifiedFailures()
+        {
+            yield return new TestCaseData((Func<Exception>)(() => new HttpRequestException("connection reset"))).SetArgDisplayNames("分類なしのHttpRequestException");
+            yield return new TestCaseData((Func<Exception>)(() => new HttpRequestException(HttpRequestError.ResponseEnded, "response ended"))).SetArgDisplayNames("ResponseEnded");
+            yield return new TestCaseData((Func<Exception>)(() => new TaskCanceledException("timeout"))).SetArgDisplayNames("TaskCanceledException");
+            yield return new TestCaseData((Func<Exception>)(() => new IOException("broken pipe"))).SetArgDisplayNames("IOException");
+        }
+
+        [TestCaseSource(nameof(UnclassifiedFailures))]
+        public void 書き込みで送ったかもしれない失敗は今までどおり結果不明(Func<Exception> failure)
+        {
+            foreach (var method in new[] { "POST", "PATCH", "DELETE" })
+            {
+                _fake.Requests.Clear();
+                _fake.Throw(RecordWrite, failure);
+                var ex = Assert.ThrowsAsync<NetSuiteException>(() => WriteAsync(Create(), method));
+                Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.WriteResultUnknown), method);
+                Assert.That(ex.Message, Does.Not.Contain("nothing was sent"), method);
+                Assert.That(_fake.WriteRequests, Has.Count.EqualTo(1), method);
+            }
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void 読み出しのつながる前の失敗は今までどおり3回までやり直す()
+        {
+            _fake.Throw(SuiteQl, () => new HttpRequestException(HttpRequestError.ConnectionError, "refused (" + HostInMessage + ")"), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Is.EqualTo("Could not reach NetSuite (network error or timeout)."));
+            Assert.That(_fake.Requests.Count(e => e.IsSuiteQl), Is.EqualTo(4));
+            Assert.That(_delays, Has.Count.EqualTo(3));
+        }
+
+        [Test]
+        public async Task 読み出しのつながる前の失敗が途中で直れば読める()
+        {
+            _fake.Throw(SuiteQl, () => new HttpRequestException(HttpRequestError.NameResolutionError, "no such host"), times: 2);
+            await QueryAsync(Create());
+            Assert.That(_fake.Requests.Count(e => e.IsSuiteQl), Is.EqualTo(3));
+        }
+
+        [Test]
+        public void TLSの失敗は読み出しでもやり直さず専用のメッセージ()
+        {
+            _fake.Throw(SuiteQl, TlsFailure, times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Does.StartWith(TlsFailedMessage));
+            Assert.That(ex.InnerException?.InnerException, Is.TypeOf<System.Security.Authentication.AuthenticationException>());
+            Assert.That(_fake.Requests.Count(e => e.IsSuiteQl), Is.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void TLSの失敗は本文のある書き込みでも専用のメッセージで結果不明にしない([ValueSource(nameof(WritesWithBody))] string kind)
+        {
+            _fake.Throw(AnyWrite, TlsFailure, times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => AnyWriteAsync(Create(), kind));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Does.StartWith(TlsFailedMessage));
+            Assert.That(_fake.ApiRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void TLSの失敗でも本文の無い書き込みは結果不明([ValueSource(nameof(WritesWithoutBody))] string kind)
+        {
+            _fake.Throw(AnyWrite, TlsFailure, times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => AnyWriteAsync(Create(), kind));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.WriteResultUnknown));
+            Assert.That(ex.Message, Does.Not.Contain("nothing was sent"));
+            Assert.That(_fake.ApiRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void トークンの取得でTLSが失敗しても同じメッセージ()
+        {
+            _fake.Throw(e => e.IsToken, TlsFailure, times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => Create().CreateRecordAsync("customer", Json("{}")));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Does.StartWith(TlsFailedMessage));
+            Assert.That(_fake.TokenRequests, Has.Count.EqualTo(1));
+            Assert.That(_fake.ApiRequests, Is.Empty);
+        }
+
+        [Test]
+        public void トークンの要求が届かなければ何も送っていないと言う()
+        {
+            _fake.Throw(e => e.IsToken, () => new HttpRequestException("down"));
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => Create().DeleteRecordAsync("customer", "5"));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.ServiceUnavailable));
+            Assert.That(ex.Message, Is.EqualTo("Could not reach the NetSuite token endpoint (network error or timeout), so nothing was sent."));
+            Assert.That(_fake.WriteRequests, Is.Empty);
+        }
+
+        // ---------------------------------------------------------------- 通信の失敗の文言にホスト名を入れない
+
+        static void AssertNoHostInMessage(NetSuiteException ex)
+        {
+            Assert.That(ex.Message, Does.Not.Contain("1234567").And.Not.Contain("suitetalk"));
+            Assert.That(ex.InnerException, Is.Not.Null);
+            Assert.That(ex.InnerException!.Message, Does.Contain(HostInMessage));
+        }
+
+        [Test]
+        public void 読み出しの通信の失敗の文言にホスト名を入れない()
+        {
+            _fake.Throw(SuiteQl, () => new HttpRequestException("No such host is known. (" + HostInMessage + ")"), times: 100);
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()))!);
+        }
+
+        [Test]
+        public void 書き込みの通信の失敗の文言にホスト名を入れない()
+        {
+            _fake.Throw(RecordWrite, () => new HttpRequestException(HttpRequestError.ConnectionError, "refused (" + HostInMessage + ")"));
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => Create().CreateRecordAsync("customer", Json("{}")))!);
+            _fake.Throw(RecordWrite, () => new HttpRequestException("reset (" + HostInMessage + ")"));
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => Create().CreateRecordAsync("customer", Json("{}")))!);
+        }
+
+        [Test]
+        public void トークンの通信の失敗の文言にホスト名を入れない()
+        {
+            _fake.Throw(e => e.IsToken, () => new HttpRequestException("No such host is known. (" + HostInMessage + ")"));
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()))!);
+        }
+
+        [Test]
+        public void TLSの失敗の文言にホスト名を入れない()
+        {
+            _fake.Throw(SuiteQl, TlsFailure);
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()))!);
+            _fake.Throw(e => e.IsToken, TlsFailure);
+            AssertNoHostInMessage(Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()))!);
+        }
+
+        // ---------------------------------------------------------------- リダイレクト
+
+        static HttpResponseMessage Redirect(HttpStatusCode code)
+        {
+            var response = new HttpResponseMessage(code);
+            response.Headers.Location = new Uri("https://elsewhere.example.com/services/rest/query/v1/suiteql");
+            return response;
+        }
+
+        static void AssertRedirectError(NetSuiteException ex, HttpStatusCode code)
+        {
+            Assert.That(ex.Kind, Is.EqualTo(NetSuiteErrorKind.InvalidRequest));
+            Assert.That(ex.StatusCode, Is.EqualTo(code));
+            Assert.That(ex.Message, Does.StartWith($"NetSuite: the server returned a redirect (HTTP {(int)code}). Redirects are not followed"));
+        }
+
+        [Test]
+        public void 読み出しへのリダイレクトには従わずエラー([Values(HttpStatusCode.MovedPermanently, HttpStatusCode.Found, HttpStatusCode.TemporaryRedirect)] HttpStatusCode code)
+        {
+            _fake.Override(SuiteQl, _ => Redirect(code), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => QueryAsync(Create()));
+            AssertRedirectError(ex!, code);
+            Assert.That(_fake.Requests.Count(e => e.IsSuiteQl), Is.EqualTo(1));
+            Assert.That(_fake.Requests.All(e => e.Url.StartsWith(FakeNetSuite.ServiceUrl + "/")), Is.True);
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void 書き込みへのリダイレクトには従わず結果不明(
+            [Values(HttpStatusCode.MovedPermanently, HttpStatusCode.Found, HttpStatusCode.TemporaryRedirect)] HttpStatusCode code,
+            [Values("POST", "PATCH", "DELETE")] string method)
+        {
+            //リダイレクトを返した側が書き込みを処理していないとは言い切れない
+            _fake.Override(RecordWrite, _ => Redirect(code), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => WriteAsync(Create(), method));
+            Assert.That(ex!.Kind, Is.EqualTo(NetSuiteErrorKind.WriteResultUnknown));
+            Assert.That(ex.StatusCode, Is.EqualTo(code));
+            Assert.That(ex.Message, Does.StartWith($"NetSuite: the server returned a redirect (HTTP {(int)code}) to a write request. Whether it was processed is unknown."));
+            Assert.That(_fake.WriteRequests, Has.Count.EqualTo(1));
+            Assert.That(_fake.WriteRequests[0].Method.Method, Is.EqualTo(method));
+            Assert.That(_fake.Requests.All(e => e.Url.StartsWith(FakeNetSuite.ServiceUrl + "/")), Is.True);
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void トークンの要求へのリダイレクトにも従わずエラー([Values(HttpStatusCode.MovedPermanently, HttpStatusCode.Found, HttpStatusCode.TemporaryRedirect)] HttpStatusCode code)
+        {
+            _fake.Override(e => e.IsToken, _ => Redirect(code), times: 100);
+            var ex = Assert.ThrowsAsync<NetSuiteException>(() => Create().CreateRecordAsync("customer", Json("{}")));
+            AssertRedirectError(ex!, code);
+            Assert.That(_fake.TokenRequests, Has.Count.EqualTo(1));
+            Assert.That(_fake.ApiRequests, Is.Empty);
+            Assert.That(_fake.Requests.All(e => e.Url.StartsWith(FakeNetSuite.ServiceUrl + "/")), Is.True);
+        }
+
         // ---------------------------------------------------------------- エラーの分類
 
         [Test]

@@ -199,6 +199,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Drivers
             return ReadToast(toast!);
         }
 
+        /// <summary>いま (最後に) 出したトーストの文言と成否。無ければ例外。</summary>
+        public Toast ReadCurrentToast() => ReadToast(CurrentToast ?? throw new InvalidOperationException("No toast."));
+
         Toast ReadToast(AppVar toast)
         {
             var message = (string)toast.Dynamic()._message.Text;
@@ -334,8 +337,23 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Drivers
             Manager.OpenDocument(App.Type("System.Enum").Parse(itemTypeEnum, "Module"), moduleName, true);
         }
 
-        /// <summary>モジュールのエディタ (全体設定) が開いているか。</summary>
-        public bool IsModuleEditorOpen(string moduleName) => (bool)Manager.ModuleOverallSettingsDesigners.ContainsKey(moduleName);
+        /// <summary>
+        /// モジュールのエディタのタブが開いているか。
+        /// (全体設定のタブは見えているときだけ登録されるので、詳細レイアウトのあるモジュールでは使えない。開いている文書のタブを見る)
+        /// </summary>
+        public bool IsModuleEditorOpen(string moduleName)
+        {
+            var documents = Manager.GetLayoutDocuments();
+            var count = (int)documents.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var content = documents[i].Content;
+                if (IsNull((AppVar)content)) continue;
+                if ((string)content.GetType().FullName != "Codeer.LowCode.Blazor.Designer.Views.Editors.ModuleEditorControl") continue;
+                if ((string)content.ModuleName == moduleName) return true;
+            }
+            return false;
+        }
 
         /// <summary>デザインチェック (メニューの Design Check と同じチェック) の指摘。"種類 位置: 内容"。</summary>
         public List<string> RunDesignCheck()
@@ -348,6 +366,57 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Drivers
                 list.Add($"{(string)result[i].GetType().Name} {(string)result[i].GetPositionText()}: {(string)result[i].Message}");
             }
             return list;
+        }
+
+        public sealed record OutputRow(string CheckerType, string Position, string Detail);
+
+        /// <summary>
+        /// メニューの Design Check と同じ入口 (MainWindow.CheckDesign) でデザインチェックを流し、出力の一覧 (Output のペイン) に出た行を返す。
+        /// 保存の確認のモーダルが出てもよいように完了を待たず、一覧が <paramref name="expectedCount"/> 行になるまで待つ。
+        /// </summary>
+        public List<OutputRow> RunDesignCheckToOutput(int expectedCount)
+        {
+            MainWindow.Dynamic().CheckDesign(true, new Async());
+            WaitFor(() => (int)OutputItems.Count == expectedCount, DefaultTimeout, $"{expectedCount} rows in the output");
+            var items = OutputItems;
+            var list = new List<OutputRow>();
+            for (var i = 0; i < (int)items.Count; i++)
+            {
+                list.Add(new OutputRow((string)items[i].CheckerType, (string)items[i].Position, (string)items[i].Detail));
+            }
+            return list;
+        }
+
+        dynamic OutputControl => MainWindow.Dynamic()._outputControl;
+        dynamic OutputItems => OutputControl._vm.Items;
+
+        /// <summary>出力の一覧の行をダブルクリックする (指摘の位置へのジャンプ)。行のダブルクリックのイベントをその行に送る。</summary>
+        public void DoubleClickOutputRow(int index)
+        {
+            AppVar? row = null;
+            WaitFor(() =>
+            {
+                row = (AppVar)OutputControl._listView.ItemContainerGenerator.ContainerFromIndex(index);
+                return !IsNull(row);
+            }, DefaultTimeout, $"output row {index}");
+            var args = App.Type("System.Windows.Input.MouseButtonEventArgs")(
+                App.Type("System.Windows.Input.Mouse").PrimaryDevice, 0, App.Type("System.Windows.Input.MouseButton").Left);
+            args.RoutedEvent = App.Type("System.Windows.Controls.Control").MouseDoubleClickEvent;
+            row!.Dynamic().RaiseEvent(args);
+        }
+
+        /// <summary>全体設定 (app.clprj) のエディタのタブが開いているか。</summary>
+        public bool IsAppSettingsEditorOpen()
+        {
+            var documents = Manager.GetLayoutDocuments();
+            var count = (int)documents.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var content = documents[i].Content;
+                if (IsNull((AppVar)content)) continue;
+                if ((string)content.GetType().FullName == "Codeer.LowCode.Blazor.Designer.Views.Editors.AppSettingsEditorControl") return true;
+            }
+            return false;
         }
     }
 }

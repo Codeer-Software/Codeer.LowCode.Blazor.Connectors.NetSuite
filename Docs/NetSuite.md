@@ -56,14 +56,14 @@ Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新�
 | キー | 必須 | 内容 |
 |---|---|---|
 | `Provider` | ○ | `NetSuite` |
-| `ServiceUrl` | ○ | アカウント固有の SuiteTalk の URL。NetSuite の Setup › Company › Company Information › Company URLs で確かめる |
+| `ServiceUrl` | ○ | アカウント固有の SuiteTalk の URL。NetSuite の Setup › Company › Company Information › Company URLs で確かめる。リダイレクトには従わないので、確かめた URL をそのまま書きます |
 | `ClientId` | ○ | インテグレーションレコードの Client ID |
 | `CertificateId` | ○ | 証明書を登録したときの Certificate ID |
 | `PrivateKeyPath` | △ | 秘密鍵 (PEM) のファイルのパス |
 | `PrivateKey` | △ | 秘密鍵 (PEM) の本文。改行は `\n` と書ける。`PrivateKeyPath` とどちらか |
 | `Algorithm` | | トークン要求の署名方式。`PS256` (既定) / `PS384` / `PS512` / `ES256` / `ES384` / `ES512`。鍵の種類に合わせる |
 | `Scope` | | トークンの scope。既定 `rest_webservices` |
-| `TimeoutSeconds` | | 1 回の要求のタイムアウト (秒)。既定 100 |
+| `TimeoutSeconds` | | 1 回の要求のタイムアウト (秒)。既定 100。2147483 まで (超えると設定のエラー) |
 | `MaxConcurrency` | | NetSuite へ同時に出す要求の上限。既定 4。NetSuite の同時実行の枠はほかの連携と共有なので控えめにする |
 | `MaxRows` | | 件数を絞らない読み出しで受け取る行の上限。既定 10000。超えるとエラーになる |
 | `AttachmentFolderId` | | 取引の添付ファイル: 足したファイルを登録する File Cabinet のフォルダの internal ID (数字)。無ければファイルを足せない |
@@ -139,6 +139,12 @@ NetSuite 以外のデータソースは、`DbAccessor` がこれまでどおり�
 - **取り込み・更新**: デザイナのメニュー **Tools > NetSuite のメタ情報を更新**。NetSuite のアカウントのレコードの定義を全部取り直してファイルに保存します (レコードが多いと数分かかります)。
   更新の間は進み具合の画面 (読み終えたレコード種別の数と名前) が出て、デザイナのほかの操作はできません。「キャンセル」で中止でき、中止するとファイルは前のままです。
   最初の 1 回と、NetSuite 側でレコードや項目を足した・変えたときに実行してください。ファイルが無いうちは、NetSuite のレコードはデザイナに出ません
+- **ファイルが無いとき**: NetSuite のデータソースを使うモジュールがあるのにメタ情報のファイルが無い (レコードが 1 つも読めない) と、デザインチェックにモジュールごとの「テーブル … が存在しません」と一緒に
+  「NetSuite のデータソース '<データソース名>' のメタ情報がありません。メニューの Tools > NetSuite のメタ情報を更新 を実行してください。」が出ます。メニューで更新すれば、どちらの指摘も消えます。
+  この案内はデータソースごとに 1 件で、位置の欄は空です (ダブルクリックすると全体設定のタブが開きます)
+- **接続文字列が誤っているとき** (必須の項目が無い・書き方の誤りなど): デザイナはそのままプロジェクトを開けます (開いたときに「データベース '<データソース名>' へ接続できません。」のトーストが出て、そのデータソースの表は出ません)。デザインチェックに
+  「NetSuite のデータソース '<データソース名>' の接続文字列に誤りがあります: <理由>」が出ます (理由は誤っている項目と書き方。パスワード・API キー・鍵などの秘密は出ません)。このときメタ情報の案内は出ません。
+  メニューの更新も同じ理由のエラーのメッセージになります。接続文字列を直してから更新してください
 - **取り込むレコード**: SuiteQL で読めるレコード (データソースのロールで読めるもの) と、下の「取引のレコード」の一覧にある取引、その取引の明細の表です。
   ロールで読めないレコード・一覧に無い取引は入りません。名前は REST のレコード名の小文字です
 - **中身**: レコードと項目の名前・型だけです。接続の情報や鍵は入りません。デザインのファイルと一緒にリポジトリへ入れておけば、
@@ -443,6 +449,7 @@ NetSuite への読み書きは、ログインした従業員ではなく、デ�
   コネクターはやり直さず (二重に作らないため)、`WriteResultUnknown` のエラーにします。NetSuite 側で結果を確かめてください。
   書き込みへの 503 は `ServiceUnavailable` のエラーにします (これもやり直しません)。NetSuite が処理を始めていないと言い切れる資料は無いので、
   利用者にはやり直す前に NetSuite で保存されていないことを確かめてもらってください (Example の文言はそうしています)。
+  作成・更新・ファイルの登録・添付の付け外しが NetSuite につながる前に失敗したとき (名前を解決できない・接続を拒まれた・TLS でつながらない・プロキシを通れない) は、何も送られていないので `ServiceUnavailable` のエラーです (下の「エラー」)。削除だけは、送った後に切られると .NET が自動で送り直すため、つながらなかったのがその送り直しかどうかを見分けられません。つながる前の失敗でも `WriteResultUnknown` にします
 
 ## エラー
 
@@ -453,14 +460,16 @@ NetSuite への読み書きは、ログインした従業員ではなく、デ�
 | `NotSupported` | 設定の誤り・コネクターが扱えない操作 |
 | `Authentication` | 認証の失敗 (鍵・証明書・Client ID・M2M の設定) |
 | `PermissionDenied` | NetSuite 側のロールの権限不足 |
-| `InvalidRequest` | 入力・業務ルールのエラー。`ErrorCode` / `ErrorPath` に NetSuite のコードと項目 |
+| `InvalidRequest` | 入力・業務ルールのエラー。`ErrorCode` / `ErrorPath` に NetSuite のコードと項目。読み出し・トークンを取る要求にリダイレクト (3xx) が返ったときもこれです (従わないので要求は処理されていない。`ServiceUrl` がアカウントの SuiteTalk の URL かを確かめる。書き込みへのリダイレクトは `WriteResultUnknown`) |
 | `NotFound` | 対象が無い |
 | `Conflict` | 読んだ後に NetSuite でデータが変わっていた (明細の行が消されていた)。何も送っていない。読み込み直してやり直す |
 | `RateLimited` | 同時実行・呼び出し量の制限 (やり直しても解消しなかった) |
-| `ServiceUnavailable` | NetSuite 側・通信の障害 |
-| `WriteResultUnknown` | 書き込みを送ったが、実行されたかどうかが分からない (応答を受け取れなかった・503 以外のサーバー側の失敗が返った) |
+| `ServiceUnavailable` | NetSuite 側・通信の障害。メッセージに接続先のホスト名は入りません (原因は `InnerException` に入ります) |
+| `ServiceUnavailable` (TLS でつながらない) | サーバーの証明書を信頼できない・途中の機器 (プロキシなど) が通信を差し替えている・TLS のバージョンが合わない。読み出しでもやり直さず、何も送らずに 1 回で失敗します。メッセージは `Could not establish a TLS connection to NetSuite, so nothing was sent.` で始まり、原因は `InnerException` に入ります。トークンを取る段階で起きたときも同じです。ただし削除は `WriteResultUnknown` です (上の「保存」) |
+| `ServiceUnavailable` (つながらず何も送られなかった) | NetSuite につながらなかった (名前を解決できない・接続を拒まれた・プロキシを通れない)。要求はまだ送られていないので、書き込み (作成・更新・ファイルの登録・添付の付け外し) でも `WriteResultUnknown` にはしません (削除だけは `WriteResultUnknown`。上の「保存」)。メッセージは `Could not connect to NetSuite, so nothing was sent.` (トークンを取る段階なら `Could not reach the NetSuite token endpoint (network error or timeout), so nothing was sent.`) で、原因は `InnerException` に入ります |
+| `WriteResultUnknown` | 書き込みを送ったが、実行されたかどうかが分からない (応答を受け取れなかった・503 以外のサーバー側の失敗が返った・リダイレクト (3xx) が返った。リダイレクトには従いませんが、返した側が処理していないとは言い切れません。`ServiceUrl` も確かめる) |
 
-読み出しは一時的な失敗 (制限超過・障害) を時間を置いて 3 回までやり直します。書き込みは、実行されていないことが確かな失敗だけをやり直します。
+読み出しは一時的な失敗 (制限超過・障害・通信の失敗) を時間を置いて 3 回までやり直します (TLS でつながらないときを除く)。書き込みは、実行されていないことが確かな失敗だけをやり直します。
 レコードは保存したがファイルの添付が途中で失敗したときは、`RecordId` と `UnattachedFileIds` が入ります (上の「取引の添付ファイル」)。
 
 例外のメッセージは英語で、項目名やレコードの種別を含みます。本番の画面には出さず、`Kind` を見て利用者向けの文言にしてください (例は Example の `ExceptionHandlerUtils`)。

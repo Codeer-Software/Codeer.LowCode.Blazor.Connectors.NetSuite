@@ -97,6 +97,9 @@ dotnet test Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest/bin/Debug/net
 - 1 回の起動に上限 (120 秒) があり、超えるとそのテストが起動したデザイナだけを止める (プロセス名で一括に止めない)
 - WebView (Blazor) の中は WPF のラッパーで触れないので、テーブルからのモジュール作成とデザインチェックは対象プロセスの中の API を直接呼ぶ
   (作成は DB から取り込むときと同じ変換 `DbColumnFieldConverter.ConvertForModule` + デザイナの保存。Example は最小構成で、Designer.Standard の「DB から取り込む」メニューは無い)
+- メタ情報の更新の案内 (`DesignCheck_*`・3 件): モジュール (`DesignProject.WriteModule`) があってメタ情報のファイルが無い → デザインチェックが本体の「表が無い」1 件 + 案内 1 件・出力の一覧で案内の行をダブルクリックすると全体設定のタブが開きエラーにならない・更新すると 0 件 /
+  更新したファイルで開き直す → 0 件 / 接続文字列が誤り (ClientId なし) → 開ける・デザインチェックに「接続文字列に誤りがあります」1 件 (案内は出ない)・その行のダブルクリックと更新のメニューでも落ちない (更新は MessageWindow のエラー)。
+  写しの app.clprj の Versions は `Example/Design/app.clprj` から写す (無いとモジュールのあるプロジェクトを開くときにデザインの移行のモーダルが出て止まる)
 
 ### ブラウザのテスト (SeleniumTest)
 
@@ -256,9 +259,19 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - 読み込みの持ち方: 出所 + ファイルごとに解釈した結果を static に 1 つ持つ (変えない値なので並行に読んでよい)。配られたデザインは App.zip の更新日時と大きさが変わったときだけ開き直す (要求ごとに zip を開かない)。
   プロジェクトはファイルの中身を読んで前と同じなら解釈し直さない。アクセサは 1 回の操作の中で同じ中身を使う
 - ファイルが無ければ表は 0 件。ファイルに無い表を求めるとエラー (デザイナ = メタ情報の更新を、Web アプリ = 更新してデザインを配り直すことを案内)
+- デザイナ: NetSuite のデータソースを使うモジュールがあるのに表が 1 つも読めない (ファイルが無い) と、`NetSuiteDesignerInitializer.CheckMetadata` (カスタムのデザインチェック) がデータソースごとに 1 件「NetSuite のデータソース '…' のメタ情報がありません。メニューの Tools > NetSuite のメタ情報を更新 を実行してください。」を出す (本体のチェックは「テーブルが存在しません」とだけ言うため)
+- デザイナ: 接続文字列が誤っているデータソース (読み取り・検証 = `Validate` で落ちるもの) は `CreateConnectors` が飛ばす (`GetValidConnections`。例外にするとプロジェクトを開いた時点でデザイナが落ちるため)。開くと本体の「データベース '…' へ接続できません。」のトースト。モジュールが使っていれば `CheckMetadata` が「NetSuite のデータソース '…' の接続文字列に誤りがあります: <検証の文言>」を 1 件出し (`CreateSettingsError`)、メタ情報の案内は出さない。メタ情報の更新は検証の文言のエラー (MessageWindow)
 - 本体も表の定義を static に持つので、Web アプリで項目の変化を反映するには配り直しのあとアプリの再起動が要ることがある (未確認)
 - 再試行: 読み出しは 429 / 502 / 503 / 504 / 通信失敗を 3 回まで。書き込みは 429 だけ。401 はトークンを取り直して 1 回。
-  書き込みを送ったあとの通信失敗と、書き込みへの 503 以外の 5xx は `WriteResultUnknown` (実行されたか分からないので、やり直さない)
+  書き込みを送ったあとの通信失敗と、書き込みへの 503 以外の 5xx は `WriteResultUnknown` (実行されたか分からないので、やり直さない)。
+  ただし本文のある書き込み (作成・更新・ファイルの登録・添付の付け外し) は、つながる前の失敗 (`HttpRequestException.HttpRequestError` が NameResolutionError / ConnectionError / SecureConnectionError / ProxyTunnelError) なら送られていないので
+  `ServiceUnavailable` の "Could not connect to NetSuite, so nothing was sent."。本文の無い要求は、送った後の切断を SocketsHttpHandler が自動で送り直し、
+  その送り直しの接続の失敗が同じ分類で上がってくる (本物のソケットで確認済み)。そのため本文の無い POST (添付の付け外し) には空の本文 (`ByteArrayContent([])`。送る内容は同じ `Content-Length: 0`) を付けて送り直しを止める。
+  本文を付けられない DELETE (`request.Content == null`) だけは、つながる前の失敗・TLS の失敗でも結果不明のまま。分類の無い例外 (送信を差し替えたとき)・タイムアウト・IOException も結果不明
+- TLS の握手の失敗 (`HttpRequestException` の Inner が `AuthenticationException`) は読み出しでもやり直さず、専用のメッセージの `ServiceUnavailable` (トークンの取得で起きても同じ。DELETE は上のとおり結果不明)
+- 既定の `HttpClient` は `SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = 5 分 }`。3xx は従わない。読み出し・トークンの要求への 3xx は `InvalidRequest` ("the server returned a redirect")、書き込みへの 3xx は返した側が処理していないと言い切れないので `WriteResultUnknown` ("... to a write request. Whether it was processed is unknown.")。送信を差し替えたときは差し替えた側の挙動
+- 通信の失敗の文言に .NET の例外のメッセージ (ホスト名 = アカウント ID が入りうる) を入れない。詳細は `InnerException` だけ
+- `TimeoutSeconds` は `int.MaxValue / 1000` (2147483) までを `Validate` で確かめる (超えると `HttpClient.Timeout` の ArgumentOutOfRangeException になるので、設定のエラーの NetSuiteException にする)
 - 例外に秘密鍵・トークン・接続文字列を入れない
 
 ## 決めてあること (2026-11-13)

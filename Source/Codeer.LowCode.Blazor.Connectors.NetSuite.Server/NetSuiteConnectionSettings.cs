@@ -117,8 +117,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return settings;
         }
 
+        //HttpClient のタイムアウトの上限 (int.MaxValue ミリ秒) に収まる秒数
+        const int MaxTimeoutSeconds = int.MaxValue / 1000;
+
         internal void Validate()
         {
+            if (MaxTimeoutSeconds < TimeoutSeconds) throw new NetSuiteException($"NetSuite data source '{Name}': {nameof(TimeoutSeconds)} must be {MaxTimeoutSeconds} or less.");
             void Require(string value, string name)
             {
                 if (string.IsNullOrWhiteSpace(value)) throw new NetSuiteException($"NetSuite data source '{Name}': {name} is required.");
