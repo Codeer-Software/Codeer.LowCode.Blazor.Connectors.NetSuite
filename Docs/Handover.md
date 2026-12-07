@@ -68,6 +68,7 @@ NetSuite のアカウントが無くても、モック (`dotnet run --project So
 ### 実物につなぐときの接続情報
 
 実物を相手にした自動テストは、このリポジトリにはありません (実データを読むため)。実物で確かめるときは、接続情報をリポジトリの外に置きます。
+環境の作り方 (NetSuite 側の設定・Example とデザイナの接続・確かめる順) は [TestEnvironment.md](TestEnvironment.md) にあります。
 
 - NetSuite 側の準備 (インテグレーション・証明書・ロール) は [NetSuite.md](NetSuite.md) の「1. NetSuite 側の準備」
 - 秘密鍵 (PEM) はリポジトリの外に置き、接続文字列の `PrivateKeyPath` で指します
