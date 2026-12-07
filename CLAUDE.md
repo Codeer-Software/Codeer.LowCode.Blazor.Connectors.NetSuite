@@ -1,16 +1,19 @@
 # Codeer.LowCode.Blazor.Connectors.NetSuite - Project Guide
 
+引き継ぎの入口は `Docs/Handover.md` (いまの状態・準備・次にやること・守ること)。
+
 ## プロジェクト概要
 
 Codeer.LowCode.Blazor (CLB) のモジュールを Oracle NetSuite のレコードに結び付けるコネクター。
 NuGet パッケージ `Codeer.LowCode.Blazor.Connectors.NetSuite.Server` / `Codeer.LowCode.Blazor.Connectors.NetSuite.Designer` / `Codeer.LowCode.Blazor.Connectors.NetSuite` (画面の添付ファイルのフィールド) (MIT) として配布する。
 
 - **ターゲット**: .NET 8.0 / C# (Nullable 有効, ImplicitUsings 有効)
-- **本体リポジトリ**: `C:\tfs\codeer\Codeer.LowCode.Blazor` (参照用、直接編集しない)。本体は NuGet パッケージで参照する
-- **作りの手本**: `C:\GitHub\Codeer.LowCode.Blazor.Extras`
+- **本体リポジトリ**: `Codeer.LowCode.Blazor` (社内の非公開リポジトリ。参照用、ここからは編集しない)。本体は NuGet パッケージで参照する。本体がコネクターに渡すものの約束はマニュアルの [データソースのコネクターを作る](https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual/blob/main/JP/user_code/data_source_connector.md)
+- **作りの手本**: https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Extras
+- **同じ作りのコネクター**: https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.Pleasanter ・ https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.Kintone ・ https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.FileMaker ・ https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.M365
 - **利用者向けドキュメント**: `Docs/NetSuite.md`
 - **TODO**: `Docs/TODO.md` (これから対応する予定のもの。TODO はこのファイルに置いて Git で管理する)
-- **調査資料**: `Docs/01_netsuite_api_inventory.md` (API 調査) / `Docs/02_netsuite_specification_draft.md` (仕様案) / `Docs/03_research_request.md` (追加調査の依頼) / `Docs/04_research_request_design.md` (作りの分岐を決めるための調査の依頼) / `Docs/05_design_research_results.md` (04 の調査の回答) / `Docs/06_sandbox_verification_plan.md` (Sandbox で確かめることの計画) / `Docs/07_connector_review.md` (2026-11-16 の外部レビュー。6 件の指摘。対応状況は末尾)
+- **調査資料**: `Docs/01_netsuite_api_inventory.md` (API 調査) / `Docs/02_netsuite_specification_draft.md` (仕様案) / `Docs/03_research_request.md` (追加調査の依頼) / `Docs/04_research_request_design.md` (作りの分岐を決めるための調査の依頼) / `Docs/05_design_research_results.md` (04 の調査の回答) / `Docs/06_sandbox_verification_plan.md` (Sandbox で確かめることの計画) / `Docs/07_connector_review.md` (2026-11-16 の外部レビュー。6 件の指摘。対応状況は末尾) / `Docs/07_netsuite_connector_addendum.md` (添付ファイルの調査。実物で確かめる F01〜F07 は §7)
 
 ## リポジトリ構成
 
@@ -21,6 +24,7 @@ Source/
 │   ├── NetSuiteConnector.cs           # 本体の IDataSourceConnector の実装 (公開の入口。ホストが DbAccessor の Connectors に渡す)。読み出し・件数・集計 = SuiteQL、作成・更新・削除 = REST
 │   ├── NetSuiteConnection.cs          # 接続 1 つ: 認証・送信 (再試行・エラー分類)・定義の取得 (メタ情報の更新のときだけ)・SuiteQL・レコード操作
 │   ├── NetSuiteMetadataFile.cs        # メタ情報のファイル (デザインのサーバー専用ファイル) の書き出しと読み込み。FromProject / FromDeployedDesign / UpdateAsync
+│   ├── NetSuiteMetadataProgress.cs    # メタ情報の更新の進み具合 (UpdateAsync の知らせ先に渡す)
 │   ├── NetSuiteConnectionSettings.cs  # ConnectionString "Provider=NetSuite;..." の読み取り
 │   ├── NetSuiteRecordDefinition.cs    # REST メタデータ (JSON Schema) → 列の定義
 │   ├── SuiteQlBuilder.cs              # 本体の問い合わせの部品 (ConnectorSelectQuery / ConnectorRowSource / ConnectorAggregateQuery) → SuiteQL の文
@@ -35,6 +39,7 @@ Source/
 │   └── NetSuiteFieldsInitializer.cs   # Initialize() = アセンブリを読み込む (クライアント・サーバーの起動時。デザイナは .Designer の Initialize が呼ぶ)
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite.Designer/   # デザイナ用 (WPF)。AI 用の仕様ドキュメントの登録・メタ情報の更新メニュー・デザイナ用のコネクター
 │   ├── NetSuiteDesignerInitializer.cs # Initialize(env) = SpecDocs の登録 / Setup(env) = Tools のメニュー / CreateConnectors (開いているプロジェクトのメタ情報のファイルから読む)
+│   ├── NetSuiteMetadataUpdateWindow.cs # メタ情報の更新の進み具合を出すモーダル (中止できる)
 │   └── SpecDocs/NetSuite.md           # AI が NetSuite のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── NetSuite.Mock/   # NetSuite のモック (ASP.NET Core・SQLite のインメモリ)。利用者が手元で起動して試す用。パッケージにしない
 │   ├── MockNetSuite.cs                # 定義・データ・トークンを持ち、REST の要求に応える
@@ -83,7 +88,7 @@ MSBUILDDISABLENODEREUSE=1 dotnet test Codeer.LowCode.Blazor.Connectors.NetSuite.
 ### GUI テスト (DesignerTest)
 
 `Example/LowCodeApp.Designer` と `DesignerTest` も WPF なので VS の MSBuild でビルドする (DesignerTest をビルドすると Example のデザイナも先にビルドされる)。
-テストの実行は別コマンドで `dotnet test --no-build`。
+テストの実行は別コマンドで `dotnet test --no-build`。MSBuild のパスは Visual Studio 2022 Professional の場合 (ほかのエディションは `Professional` を読み替える)。
 
 ```bash
 cd Source
@@ -334,14 +339,26 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 ## 守ること
 
-- 本体は core のリポで変える (このリポから直接編集しない)。足りない口はユーザーに相談
+- 本体は core のリポで変える (このリポから直接編集しない)。足りない口は本体の担当に相談
 - ホスト (Starter) に置くべきもの (Controller・DI の要求) をライブラリに持ち込まない。組み込みは `DbAccessor` の `Connectors` にコネクターを渡す 1 行
 - 実アカウントで確かめていないことを「確認済み」と書かない
 - 公開リポジトリ。秘密鍵・Client ID・アカウント ID などの実物をコード・テスト・ドキュメントに書かない (テストの鍵はテストの中で生成する)
+- 検証に使う NetSuite の環境の実データ (顧客・仕入先・取引の名前や ID・カスタム項目の ID や名前・件数などの環境の特徴) を、コード・テスト・モックのデータ・コメント・文書・会話に出さない。値はプログラムの中で比べて、出すのは合否と件数だけ。実データを読むプログラムはリポの外に置く
+- 検証用の環境ではレコードを削除しない (作成と更新だけ。削除の確認は環境の持ち主の了承を得て、そのために作った行だけ)。メール・通知が送られる操作 (顧客あての送信・承認など) をしない
+- 同じ作りのコネクター (Pleasanter・kintone・FileMaker・M365) と同じ修正を横並びで入れてきた。添付の補助と、結合・exists・集計をメモリで行う部品は各コネクターが写しで持っている (共通化は先送り)。どれかで直した不具合は、ほかのコネクターにも無いかを見る
 
-## 実物で確かめたこと (2026-11-27。サンドボックス 1 つ)
+## リリース
 
-読み出しと、取引でないレコードの作成・更新を実物で確かめた。確かめた環境は 1 つだけなので、ほかの環境 (言語・時刻帯・通貨・子会社の構成が違うもの) で同じとは限らない。
+- パッケージは 3 つで、版は各 csproj の `<Version>` (いま `.Server` / `.Designer` 0.1.1・無印 0.1.0)。変わったパッケージだけ上げる。`.Designer` は `.Server` と無印を ProjectReference で参照するので、パッケージの依存はその版になる (依存先の版が公開されていること)
+- `PackageReleaseNotes` は英語で、その版の変更だけに書き換える (前の版の文を残さない)
+- `GeneratePackageOnBuild` なので Release でビルドすると `bin/Release` に nupkg ができる (`.Designer` は VS の MSBuild)。公開は nuget.org へ push する
+- 公開済みの版の番号で作り直さない (nuget.org に同じ版は上げ直せない。直したら次の版)
+- 本体 (`Codeer.LowCode.Blazor`) の版を上げるときは、全部の csproj (Example を含む) の参照をそろえて `NetSuiteConnectorTest` を流す
+
+## 実物で確かめたこと (2026-11-27〜12-05。検証用の環境 1 つ)
+
+読み出しと、取引でないレコードの作成・更新 (2026-11-27)、受注の作成と明細の数量の更新 (2026-11-30) を実物で確かめた。確かめた環境は 1 つだけなので、ほかの環境 (言語・時刻帯・通貨・子会社の構成が違うもの) で同じとは限らない。
+実物を相手にした確認は、リポの外のプログラム (実データを読むため公開しない) で本体の `ModuleDataIO` を通して行い、合否だけを見た。リポに実物相手の自動テストは無い。
 
 前提どおりだったもの:
 - 認証 (JWT の `scope` は配列で通る)・メタ情報の更新
@@ -366,7 +383,14 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - % の項目 (税率など) は SuiteQL と REST で値が違う (桁の違いと見ているが確かめていない)
 - まだ確かめていないもの: ヘッダの class、発注の場所、仕入請求・仕入先クレジットの部門、明細の表にしていない取引の符号
 - Id のほかに条件が付いた書き込みの前の確認 (日時の条件) は、単体テストだけ。実物では確かめていない
-- 取引の作成・更新と明細の `replace` / `line` の動き、添付は実物でまだ確かめていない
+- 明細の行を足す・消す (`replace`)・`line` だけの要素で行が残るか、添付は実物でまだ確かめていない
+
+受注の作成・更新 (2026-11-30): 作った受注で、明細の数量を変える前と後に「詳細 (親の明細の列) = 一覧 (明細の表) = 集計 = REST」の一致と、作成日時・合計などを読んだ値のまま更新に入れても保存が通ることを確かめた。
+このとき見つけた不具合 (同じ日時の列の `SYS_EXTRACT_UTC` が select と where の両方にあると 400) は直した (上の「SuiteQL への読み替え」の日時の列)。
+受注は、アカウントのフォームの設定によって標準でない必須の項目が多いことがある (コネクターは本文に書かれた項目を送るだけ)。
+
+本体 1.3.76 の結線 (`DbAccessor { Connectors }`) に載せ替えた後 (2026-12-02) に、読み出し (ページ送り・詳細・日時・集計) と顧客の更新・保存の途中失敗 (`UnrevertedRecords`) を流し直して成功した。
+0.1.1 (2026-12-05) では読み出しだけを流し直した。顧客の削除 (確かめるために作った 1 件) も通った (2026-12-02)。作成・添付は流し直していない
 
 アプリのログイン (2026-11-30。`NetSuiteLoginProvider`・方式 1):
 - NetSuite で認証 (パスワード・MFA・同意) → `/signin-netsuite` → アプリのユーザー (AppUser の行) としてログインし、受注の一覧が開くまで通った
