@@ -285,6 +285,34 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest
         }
 
         [Test]
+        public async Task DesignCheck_RestColumnInListLayout_ShowsSlowListMessage_AndCanBeSuppressed()
+        {
+            //値を保存しない項目 (SuiteQL に列が無い = REST で読む列)
+            await _mock.RestartAsync(MockServer.DataWithUnstoredField("customer", "custentity_calc", "number"));
+            var fields = new Dictionary<string, string> { ["Calc"] = "custentity_calc", ["Credit"] = "creditlimit" };
+            //一覧に置いている・一覧には置いていない (詳細だけ)・一覧に置いて指摘を抑止している
+            _project.WriteModuleWithList("CustomerList", "customer", fields, new[] { "Id", "Credit", "Calc" });
+            _project.WriteModuleWithList("CustomerDetailOnly", "customer", fields, new[] { "Id", "Credit" });
+            _project.WriteModuleWithList("CustomerSuppressed", "customer", fields, new[] { "Id", "Calc" }, new[] { "NetSuiteDesignerInitializer:1" });
+            //セルには無いが一覧が読む: データだけのフィールド・セルに出す詳細のレイアウト
+            _project.WriteModuleWithList("CustomerDataOnly", "customer", fields, new[] { "Id" }, dataOnlyFields: new[] { "Calc" });
+            _project.WriteModuleWithList("CustomerCellDetail", "customer", fields, new[] { "Id" }, cellDetailFields: new[] { "Calc" });
+            var designer = Launch();
+            designer.SuspendFileWatcher();
+            UpdateMetadata(designer);
+
+            var calc = Column(Table(designer.GetTables(DataSource), "customer"), "custentity_calc");
+            Assert.That((calc.NetTypeFullName, calc.RawDbTypeName), Is.EqualTo((typeof(decimal).FullName, "REST NUMBER")));
+
+            var check = designer.RunDesignCheck();
+            foreach (var e in check) TestContext.WriteLine("design check: " + e);
+            Assert.That(check, Has.Count.EqualTo(3));
+            Assert.That(check, Has.One.StartWith("LayoutDesignCheckInfo CustomerList.List: ").And.One.StartWith("LayoutDesignCheckInfo CustomerDataOnly.List: ").And.One.StartWith("LayoutDesignCheckInfo CustomerCellDetail.List: "));
+            Assert.That(check, Has.All.Contain("(Calc)").And.All.Not.Contain("Credit"));
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+        }
+
+        [Test]
         public void DesignCheck_WithMetadataFile_ShowsNoUpdateGuide()
         {
             _project.WriteModule("Customer", "customer");

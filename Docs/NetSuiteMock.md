@@ -128,6 +128,10 @@ dotnet run --project Source/NetSuite.Mock -- --urls http://localhost:5090 --data
 
 - `required: true` の項目は、作成で省けず、更新で空にできません
 - `readOnly: true` の項目は、メタデータに `"readOnly": true` が出ます (モックは書き込みを拒みません。拒まないので、コネクターが送らないことを確かめられます)
+- `stored: false` の項目は、値を保存しない項目です。メタデータと REST にはありますが、SuiteQL の表に列がありません (その列を含む文は 400)。メタ情報の更新で `NotInSuiteQl` の印が付き、コネクターは REST で読みます
+- `longText: true` の項目 (`string` だけ) は、長い文字の項目です。SuiteQL でその列を `=`・`<>`・大小・`in` で比べる・`group by` に置く・集計の関数に渡す・`distinct` にすると 400 を返します
+  (select・`like`・`is null`・`order by` は通ります)。メタ情報の更新で `LongText` の印が付きます。
+  モックは列の名前だけで見分けるので、長い文字の項目と同じ名前の項目をほかのレコード・明細に作らないでください (そちらも断られます)
 - 行の `id` は省くと 1 から順に振られます。書くなら正の整数。以後の作成は、いちばん大きい id の次から振られます
 - ファイルに誤り (知らない種類・無い参照先・必須の値が無い行など) があると、起動のときにどこが違うかを出して止まります
 - コメント (`//`) と末尾のカンマは書けます
@@ -172,8 +176,9 @@ REST での明細の動き:
 - **メタデータ**: 明細は `$ref` (`<レコード名>-<明細名>Collection`) で書き、その先 (…Collection → items → `<レコード名>-<明細名>Element`) も同じ metadata-catalog から読めます
 - **SuiteQL の `BUILTIN.DF(列)`**: 参照の表示名を返します (REST の `refName` と同じ値)。引数は列だけです。列名から参照の項目を探すので、同じ名前で参照先の違う項目があると最初に見つかったものの参照先になります。
 - **SuiteQL の `transactionline` 表**: 取引の明細の行と、取引ごとの主の行を並べた表です。主の行は取引に 1 行で、`mainline` が `T`・`id` と `linesequencenumber` が 0・`uniquekey` が取引の id の負の数、
-  ヘッダの `department`・`location` (取引に項目があれば) を持ち、明細の項目は空です。NetSuite と同じく、`transaction` 表に `department` の列は無く、`location` は主の行だけが値を持ちます
-  (受注・請求書・見積・商談・クレジットメモ・受領。ほかの取引の `location` は `transaction` 表でも読めます)。明細の行だけを読むときは `mainline = 'F'` で絞ります。
+  ヘッダの `department`・`location`・`createdfrom` (取引に項目があれば) を持ち、明細の項目は空です。NetSuite と同じく、`transaction` 表に `department`・`createdfrom` の列は無く、`location` は主の行だけが値を持ちます
+  (受注・請求書・見積・商談・クレジットメモ・受領。ほかの取引の `location` は `transaction` 表でも読めます)。
+  また `transaction` 表では、ヘッダの `salesrep`・`orderstatus`・`amountpaid`・`amountremaining` の値は、その名前でなく `employee`・`status`・`foreignamountpaid`・`foreignamountunpaid` の列にあります。明細の行だけを読むときは `mainline = 'F'` で絞ります。
   以下は明細の行の説明です。列は `uniquekey` (行のキー。モックの全部の明細で通しで振り、使い回しません)・
   `transaction` (親の取引の id)・`id` と `linesequencenumber` (どちらも行の番号 `line`)・`mainline` と `taxline` (明細の行はどちらも `F`)・行の項目の小文字 (どれかの明細にあるもの全部。無い項目は空)。
   行の項目のうち、名前がこれらの列と同じもの (`id` など) は `transactionline` には出ません。
@@ -223,7 +228,8 @@ REST での動き:
   日時に日数の数を足す `(式 + ((n) / 1440))` (分母は 1・24・1440・86400)) は動くようにしてありますが、
   NetSuite の SuiteQL が受け付ける構文・関数の範囲とは違います。モックで通る文が NetSuite で通るとは限らず、その逆もあります。
   `NUMTODSINTERVAL` と `ROWNUM` は受け付けません (400)
-- **大文字・小文字**: 文字の比較・部分一致 (LIKE) の大文字と小文字の扱いは、NetSuite と違うことがあります (モックの部分一致は英字の大文字と小文字を区別しません)
+- **大文字・小文字**: 文字の比較・部分一致 (LIKE) は、実物で確かめたとおり英字の大文字と小文字を区別します。英字以外 (全角・半角など) の扱いは NetSuite と違うことがあります
+- **長い文字の項目**: モックが断るのは上に書いた形だけです (文の字面で見ています)。NetSuite が断る形の全部ではありません
 - **並び**: 空の値の並び順は Oracle の既定 (昇順で最後・降順で最初) に合わせていますが、文字の並び順 (照合順序) は NetSuite と違うことがあります
 - **結果の形**: 値はすべて文字列・空の列は省く・真偽は `T` / `F`・キーは小文字、はコネクターの前提どおりに返しています。`TO_CHAR` しない日付・日時は `2026-03-04` / `2026-03-04 05:06:07` の形で返します (NetSuite ではアカウントの表示形式になると考えられます)
 - **時刻帯**: 日時は UTC で持ち、REST では UTC (`Z` つき) で返します。SuiteQL では NetSuite と同じく、日時の列をそのまま読む・比べると連携用のユーザーの時刻帯

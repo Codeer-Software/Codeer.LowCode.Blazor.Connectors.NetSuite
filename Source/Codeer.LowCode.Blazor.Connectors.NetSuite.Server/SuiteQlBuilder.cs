@@ -53,6 +53,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var columns = new List<SuiteQlResultColumn>();
             var sublists = new List<SuiteQlResultColumn>();
             var attachments = new List<SuiteQlResultColumn>();
+            var restColumns = new List<SuiteQlResultColumn>();
             var idSourceName = string.Empty;
             for (var i = 0; i < query.Columns.Count; i++)
             {
@@ -66,14 +67,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     (field.Kind == NetSuiteFieldKind.Sublist ? sublists : attachments).Add(new SuiteQlResultColumn { Index = i, Kind = field.Kind, Sublist = field });
                     continue;
                 }
+                if (!field.IsInSuiteQl)
+                {
+                    //SuiteQL に列が無い項目は、行ごとに REST で読む。読めるのは主表のものだけ
+                    if (!isMain) throw RestOnlyNotSupported(table, field);
+                    restColumns.Add(new SuiteQlResultColumn { Index = i, Kind = field.Kind, RestField = field });
+                    continue;
+                }
                 //結果は名前をキーに返るので、列の番号の別名 (c0, c1, ...) で読んで番号で行に置く
                 var source = "c" + i.ToString(CultureInfo.InvariantCulture);
                 if (isMain && field.Column == "id" && idSourceName.Length == 0) idSourceName = source;
                 items.Add($"{ToText(builder.Expression(alias, table, field), field.Kind)} as {source}");
                 columns.Add(new SuiteQlResultColumn { Index = i, SourceName = source, Kind = field.Kind });
             }
-            //明細・添付を読むには行の internal ID が要る。読む列に無ければ足す (結果としては返さない)
-            if ((sublists.Count != 0 || attachments.Count != 0) && idSourceName.Length == 0)
+            //明細・REST で読む項目・添付を読むには行の internal ID が要る。読む列に無ければ足す (結果としては返さない)
+            if ((sublists.Count != 0 || attachments.Count != 0 || restColumns.Count != 0) && idSourceName.Length == 0)
             {
                 idSourceName = "nsxid";
                 builder.Use(scope, scope.Alias, scope.Table, "id");
@@ -101,6 +109,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 ColumnCount = query.Columns.Count,
                 Columns = columns,
                 Sublists = sublists,
+                RestColumns = restColumns,
                 Attachments = attachments,
                 //REST で使うのでメタ情報の名前 (来た名前は大文字・小文字が違うことがある)
                 Table = definition.Name,
@@ -163,6 +172,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         string GroupExpression(Scope scope, ConnectorAggregateGroup group)
         {
             var (alias, table, field) = Resolve(scope, group.Column);
+            if (field.IsLongText) throw LongTextNotSupported(table, field, "grouping");
             var expression = Expression(alias, table, field);
             return group.Bucket is { } bucket ? Bucket(expression, bucket, group.FiscalYearStartMonth, group.UtcOffsetMinutes) : expression;
         }
@@ -231,6 +241,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 else
                 {
                     var (alias, table, field) = Resolve(scope, measure.Column);
+                    if (field.IsLongText) throw LongTextNotSupported(table, field, "an aggregate function");
                     var column = Expression(alias, table, field);
                     expression = measure.Function switch
                     {
@@ -255,6 +266,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     continue;
                 }
                 var (alias, table, field) = Resolve(scope, displayColumn);
+                if (field.IsLongText) throw LongTextNotSupported(table, field, "an aggregate function");
                 displayOrdinals.Add(Add($"min({Expression(alias, table, field)})", "d" + i.ToString(CultureInfo.InvariantCulture), field.Kind));
             }
             Add("count(*)", "n", null, true);
@@ -370,6 +382,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 case ConnectorCompareCondition compare:
                     {
                         var (alias, table, field) = Resolve(scope, compare.Column);
+                        if (field.IsLongText)
+                        {
+                            //長い文字の列は = / <> を SuiteQL が断るので、同じ意味の like (% と _ を逃がした全体の一致) で書く。大小は書けない
+                            if (compare.Comparison is not (ConnectorComparison.Equal or ConnectorComparison.NotEqual)) throw LongTextNotSupported(table, field, "a greater-than / less-than comparison");
+                            return LikeExact(Expression(alias, table, field), compare.Value, compare.Comparison == ConnectorComparison.NotEqual, parameters);
+                        }
                         return $"{ComparableExpression(alias, table, field)} {Operator(compare.Comparison)} {ValueToSql(field, compare.Value, parameters)}";
                     }
                 case ConnectorIsNullCondition isNull:
@@ -377,6 +395,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 case ConnectorInCondition @in:
                     {
                         var (alias, table, field) = Resolve(scope, @in.Column);
+                        if (field.IsLongText)
+                        {
+                            //in → どれかに一致 / not in → どれにも一致しない (列が空の行は in と同じくどちらにも合わない)。値は 1 つ以上で来る
+                            var expression = Expression(alias, table, field);
+                            return "(" + string.Join(@in.IsNot ? " and " : " or ", @in.Values.Select(e => LikeExact(expression, e, @in.IsNot, parameters))) + ")";
+                        }
                         var values = @in.Values.Select(e => ValueToSql(field, e, parameters)).ToList();
                         return $"{ComparableExpression(alias, table, field)} {(@in.IsNot ? "not in" : "in")} ({string.Join(", ", values)})";
                     }
@@ -384,12 +408,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     {
                         var expression = ColumnExpression(scope, contains.Column);
                         //% と _ は普通の文字 (\ で逃がす)
-                        parameters.Add("%" + contains.Text.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "%");
+                        parameters.Add("%" + EscapeLike(contains.Text) + "%");
                         return $"{expression} {(contains.IsNot ? "not like" : "like")} ? escape '\\'";
                     }
                 case ConnectorOuterColumnCondition outer:
                     {
                         if (scope.Outer == null) throw new NetSuiteException("A condition refers to an outer query that does not exist.");
+                        ThrowIfLongText(scope, outer.Column, "a comparison with another column");
+                        ThrowIfLongText(scope.Outer, outer.OuterColumn, "a comparison with another column");
                         //列どうしの比較も生の列 (日時の SYS_EXTRACT_UTC どうしの比較は SuiteQL が断る。実物で 400)
                         return $"{ComparableExpression(scope, outer.Column)} {Operator(outer.Comparison)} {ComparableExpression(scope.Outer, outer.OuterColumn)}";
                     }
@@ -414,6 +440,34 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var (alias, table, field) = Resolve(scope, column);
             return ComparableExpression(alias, table, field);
         }
+
+        static string EscapeLike(string text) => text.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
+
+        //長い文字の列の、値との全体の一致 (= / <> の代わり)。値は文字で来る (列の型の値)
+        static string LikeExact(string expression, object value, bool isNot, List<string> parameters)
+        {
+            parameters.Add(EscapeLike(Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty));
+            return $"{expression} {(isNot ? "not like" : "like")} ? escape '\\'";
+        }
+
+        void ThrowIfLongText(Scope scope, ConnectorColumnRef column, string usage)
+        {
+            var (_, table, field) = Resolve(scope, column);
+            if (field.IsLongText) throw LongTextNotSupported(table, field, usage);
+        }
+
+        static NetSuiteException NotInSuiteQl(string table, NetSuiteFieldDefinition field)
+            => new($"The field '{field.Column}' of the line table '{table}' exists in NetSuite but cannot be read with SuiteQL " +
+                "(for example, a custom field that does not store its value). Remove it from the module.", NetSuiteErrorKind.NotSupported);
+
+        static NetSuiteException RestOnlyNotSupported(string table, NetSuiteFieldDefinition field)
+            => new($"The field '{field.Column}' of record type '{table}' has no SuiteQL column (for example, a calculated value or a custom field that does not store its value), " +
+                "so it is read through REST. It can only be read as a column of the main record and saved. " +
+                "It cannot be used in a search condition, a sort, an aggregate or through a link.", NetSuiteErrorKind.NotSupported);
+
+        static NetSuiteException LongTextNotSupported(string table, NetSuiteFieldDefinition field, string usage)
+            => new($"The field '{field.Column}' of record type '{table}' is a long text field, and NetSuite (SuiteQL) does not accept {usage} on it. " +
+                "A long text field can be used in an equal / not equal / in condition, a partial match, an empty check and a sort.", NetSuiteErrorKind.NotSupported);
 
         //候補の順の値 (文字は引用符で囲む。数・真偽・日付は条件の値と同じ書き方)
         static string RankLiteral(object value)
@@ -475,6 +529,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 (alias, table) = (join.Alias, join.Join.TableName);
             }
             var field = _getDefinition(table).FindByColumn(column.Name) ?? throw new NetSuiteException($"Record type '{table}' has no field '{column.Name}'.");
+            //メタ情報の更新のときに SuiteQL に列が無いと分かった項目。レコードの項目は主表の列として REST で読むだけ。明細の表の項目は読めない (表の列にしていない)
+            if (!field.IsInSuiteQl)
+            {
+                if (_getDefinition(table).IsLineTable) throw NotInSuiteQl(table, field);
+                if (!allowSublist) throw RestOnlyNotSupported(table, field);
+                return (alias, table, field);
+            }
             if (field.Kind is NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments)
             {
                 //SuiteQL の列ではない (明細は REST、添付は保存検索で読む)
@@ -518,9 +579,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (!list.Contains(column)) list.Add(column);
 
             var definition = _getDefinition(table);
-            var isTransaction = !definition.IsLineTable && SuiteQl.GetTransactionType(table) != null;
-            var sqlTable = definition.IsLineTable || isTransaction && SuiteQl.GetMainLineColumns(table)?.Contains(column) == true ? "transactionline" : isTransaction ? "transaction" : table;
-            if (!_sourceColumns.Any(e => e.SqlTable == sqlTable && e.Column == column)) _sourceColumns.Add(new SuiteQlSourceColumn { Record = table, Column = column, SqlTable = sqlTable });
+            var sqlTable = definition.GetSqlTable(column);
+            var sqlColumn = definition.GetSqlColumn(column);
+            if (!_sourceColumns.Any(e => e.SqlTable == sqlTable && e.SqlColumn == sqlColumn)) _sourceColumns.Add(new SuiteQlSourceColumn { Record = table, Column = column, SqlTable = sqlTable, SqlColumn = sqlColumn });
         }
 
         //from と結合。結合の条件の列も派生表に並べるので、先に条件を作ってから表を書く
@@ -530,8 +591,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             foreach (var (join, alias) in scope.Joins)
             {
                 //結合の条件は比較なので生の列 (日時の SYS_EXTRACT_UTC どうしの比較は SuiteQL が断る)
+                ThrowIfLongText(scope, join.FromColumn, "a comparison with another column");
                 var source = ComparableExpression(scope, join.FromColumn);
                 var destinationField = _getDefinition(join.TableName).FindByColumn(join.ToColumnName) ?? throw new NetSuiteException($"Record type '{join.TableName}' has no field '{join.ToColumnName}'.");
+                if (!destinationField.IsInSuiteQl) throw RestOnlyNotSupported(join.TableName, destinationField);
+                if (destinationField.IsLongText) throw LongTextNotSupported(join.TableName, destinationField, "a comparison with another column");
                 Use(scope, alias, join.TableName, destinationField.Column);
                 var destination = ComparableExpression(alias, join.TableName, destinationField);
                 //数と文字の結合は両辺を文字にして比べる (本体が判定して渡す)
@@ -553,7 +617,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         //表。取引のレコードは (select <使う列> from transaction where type = '<種別>')、明細の表は transactionline の派生表にする。
         //列は文の中で使うものだけを並べる (select * の派生表は、実物で一部の列 (subsidiary・location) を外から読むと 500 になる。tl.* は外から集計すると 400 / 500)。
-        //主の行が値を持つ列 (department・location) を使うときは、派生表の中で主の行を結合してそこから読む
+        //主の行が値を持つ列 (department・location) を使うときは、派生表の中で主の行を結合してそこから読む。
+        //transaction での名前が違う列 (salesrep → employee) は、派生表の中で REST の項目の名前を付ける (外からはどの列も REST の項目の名前で読む)
         string TableSource(Scope scope, string table, string alias)
         {
             var definition = _getDefinition(table);
@@ -571,7 +636,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (!used.Contains("id")) used.Insert(0, "id");
             var mainLineColumns = SuiteQl.GetMainLineColumns(table);
             var usesMainLine = mainLineColumns != null && used.Any(mainLineColumns.Contains);
-            var select = string.Join(", ", used.Select(e => (mainLineColumns?.Contains(e) == true ? "nsm." : "nsh.") + e));
+            var select = string.Join(", ", used.Select(e => mainLineColumns?.Contains(e) == true ? "nsm." + e
+                : definition.GetSqlColumn(e) is var sqlColumn && sqlColumn != e ? $"nsh.{sqlColumn} {e}" : "nsh." + e));
             var join = usesMainLine ? " inner join transactionline nsm on nsm.transaction = nsh.id and nsm.mainline = 'T'" : string.Empty;
             return $"(select {select} from transaction nsh{join} where nsh.type = '{type}') {alias}";
         }

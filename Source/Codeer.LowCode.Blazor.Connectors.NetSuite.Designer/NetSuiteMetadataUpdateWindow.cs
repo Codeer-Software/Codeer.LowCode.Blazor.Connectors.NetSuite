@@ -95,9 +95,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
             _bar.Value = progress.Completed;
             if (!_cancellation.IsCancellationRequested)
             {
-                _message.Text = _isJapanese
-                    ? $"{progress.DataSourceName}: レコード種別を読んでいます ({progress.Completed} / {progress.Total})"
-                    : $"{progress.DataSourceName}: Reading record types ({progress.Completed} / {progress.Total})";
+                _message.Text = progress.IsCheckingFields
+                    ? _isJapanese
+                        ? $"{progress.DataSourceName}: 項目を SuiteQL で確かめています ({progress.Completed} / {progress.Total})"
+                        : $"{progress.DataSourceName}: Checking the fields with SuiteQL ({progress.Completed} / {progress.Total})"
+                    : _isJapanese
+                        ? $"{progress.DataSourceName}: レコード種別を読んでいます ({progress.Completed} / {progress.Total})"
+                        : $"{progress.DataSourceName}: Reading record types ({progress.Completed} / {progress.Total})";
             }
             if (progress.RecordType == null) return;
             _log.Items.Add($"{progress.Completed} / {progress.Total}  {progress.RecordType}");

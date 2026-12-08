@@ -194,7 +194,7 @@
      ```powershell
      <リポ>\Source\Example\LowCodeApp.Designer\bin\Debug\net8.0-windows\LowCodeApp.Designer.exe sql <検証用フォルダ>\Design --datasource Main --file <リポ>\Source\Example\Data\main.sql --out <検証用フォルダ>\sql-result.json
      ```
-  5. デザイナを写しのプロジェクトで起動します: `LowCodeApp.Designer.exe <検証用フォルダ>\Design\app.clprj`。担当者に Tools > NetSuite のメタ情報を更新 を実行してもらいます (数分かかります)
+  5. デザイナを写しのプロジェクトで起動します: `LowCodeApp.Designer.exe <検証用フォルダ>\Design\app.clprj`。担当者に Tools > NetSuite のメタ情報を更新 を実行してもらいます (10 分ほどかかります)
   6. 更新が終わったら、`<検証用フォルダ>\Design\ServerFiles\netsuite.NetSuite.metadata.json` に Example が使う表 (`customer`・`subsidiary`・`item`・`salesorder`・`salesorder_item`・`employee`) があるかを、プログラムで表ごとに yes / no だけ出します (ファイルの中身・表の数は出しません)
 - **確かめ方**:
   - 進み具合の画面に、レコード種別の数が出て読み進む = トークンの取得とレコード種別の一覧 (`GET record/v1/metadata-catalog`) が通った
@@ -304,7 +304,7 @@ dotnet run --project <リポ>\Source\Example\LowCodeApp.Server --launch-profile 
 1. **明細の行を足す・消す (`replace`)**: 確かめるために作った受注で、行を足す → 行を消す → `line` だけの要素で残した行が変わらないか。各段階で「詳細 (親の明細の列) = 一覧 (明細の表 `salesorder_item`) = 集計」の数量・金額が一致するか (`06` の T-K02・T-K03・T-K05)
 2. **取引の添付ファイル** (`07` §7。F01 と F03 を先に): 先に保存検索の REST (`query/v1/savedsearch/{id}/result`) が `limit` / `offset` のページ送りを受け付けるかを見ます。ファイルを置くフォルダと保存検索を作り ([NetSuite.md](NetSuite.md) の「取引の添付ファイル」の「NetSuite 側の準備」)、結果の列の名前を確かめて接続文字列の `AttachmentSearch...Column` に担当者が書きます。F02 の「テスト用本体を削除」は、環境の持ち主の了承が無ければしません
 3. **受注の一覧が遅い原因** (最初のページに 50 秒ほどかかった。原因は未調査)
-4. **まだ確かめていない列**: ヘッダの class・発注の場所・仕入請求と仕入先クレジットの部門・明細の表にしていない取引の符号・発注のヘッダの合計の符号
+4. **まだ確かめていない列**: ヘッダの class (値の入った取引が無い)・発注の場所・仕入請求と仕入先クレジットと支払の部門 (値の入った取引が無い)・消込済み (cleared。どの取引も同じ値で、主の行と一致しても確かめたことにならない)・見積と受注の作成元 (主の行に値があるのに REST が返さない)・クレジットメモの入金済みと残額 (`foreignamountpaid` / `foreignamountunpaid` が空)・明細の表にしていない取引の符号・発注のヘッダの合計の符号
 5. **対応していないもの**: 読み取り専用の判定 (メタデータに `readOnly` が出ない)・% の項目
 6. **Id のほかに条件が付いた書き込みの前の確認** (日時の条件)
 7. **ログインの方式 2**
@@ -337,7 +337,7 @@ dotnet run --project <リポ>\Source\Example\LowCodeApp.Server --launch-profile 
 | ワークフローでロックされた取引 | REST の GET が 400 になります。明細は SuiteQL から読みますが項目が少なく、保存は NetSuite が断ります。確かめには、ロックされていない取引を使います |
 | 読み取り専用の項目がエラーにならない | 実物のメタデータには `readOnly` が出ません (判定が 0 件になる) |
 | % の項目の値が SuiteQL と REST で違う | 未対応 (桁の違いと見ているが未確認) |
-| メタ情報の更新が数分かかる・受注の一覧の最初のページが遅い | 既知です。更新はアカウントのレコード種別を全部読みます |
+| メタ情報の更新が 10 分ほどかかる・受注の一覧の最初のページが遅い | 既知です。更新はアカウントのレコード種別を全部読み、続けて全部の項目を SuiteQL で確かめます |
 | メタ情報を更新したのにアプリに出ない | デザインを配り直します。アプリの再起動が要ることがあります (未確認) |
 | Sandbox で急に認証が通らなくなった | Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新すると消えます。手順 5 をやり直します |
 | ログインで「このアカウントは登録されていません」 | 「ユーザー」の NetSuite従業員ID が、ログインした従業員の internal ID と一致していない |

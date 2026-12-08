@@ -80,6 +80,14 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Harness
             return root.ToJsonString();
         }
 
+        /// <summary>mock-data.json に、値を保存しない項目 (REST にはあるが SuiteQL に列が無い) を足した JSON。</summary>
+        public static string DataWithUnstoredField(string record, string field, string type)
+        {
+            var root = JsonNode.Parse(File.ReadAllText(DefaultDataPath))!;
+            root["records"]![record]!["fields"]!.AsObject()[field] = new JsonObject { ["type"] = type, ["stored"] = false };
+            return root.ToJsonString();
+        }
+
         static int GetFreePort()
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);

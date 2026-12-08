@@ -26,6 +26,8 @@ namespace NetSuite.Mock
         readonly object _lock = new();
         readonly SqliteConnection _db;
         readonly List<MockRecordType> _records;
+        //長い文字の項目の列名 (SuiteQL が比較・集計を断る列。レコード・明細を通して名前で見る)
+        readonly HashSet<string> _longTextColumns;
         readonly Dictionary<string, DateTime> _tokens = new(StringComparer.Ordinal);
         long _lastTransactionId;
         long _lastLineKey;
@@ -51,8 +53,15 @@ namespace NetSuite.Mock
         MockNetSuite(List<MockRecordType> records, List<(string Record, JsonElement Row)> rows)
         {
             _records = records;
+            _longTextColumns = records.SelectMany(e => e.Fields.Concat(e.Sublists.SelectMany(s => s.Fields))).Where(e => e.LongText).Select(e => e.Column).ToHashSet(StringComparer.OrdinalIgnoreCase);
             _db = new SqliteConnection("Data Source=:memory:");
             _db.Open();
+            //SuiteQL の like は = と同じく大文字・小文字を区別する (実物で確かめた。SQLite の既定は区別しない)
+            using (var pragma = _db.CreateCommand())
+            {
+                pragma.CommandText = "PRAGMA case_sensitive_like = ON";
+                pragma.ExecuteNonQuery();
+            }
             MockSuiteQl.RegisterFunctions(_db, () => SessionTimeZoneOffset);
             _db.CreateFunction<string, object?, string?>(MockSuiteQl.DisplayNameFunction, DisplayName, false);
             try
@@ -132,7 +141,8 @@ namespace NetSuite.Mock
             //SuiteQL で読む表 (取引でないレコード) のビュー。日時の列は連携用のユーザーの時刻帯の値で見せる
             foreach (var record in _records.Where(e => !e.IsTransaction))
             {
-                var columns = string.Concat(record.Fields.Select(f => ", " + SuiteQlColumn(f, $"\"{f.Column}\"")));
+                //値を保存しない項目は SuiteQL に列が無い
+                var columns = string.Concat(record.Fields.Where(f => f.Stored).Select(f => ", " + SuiteQlColumn(f, $"\"{f.Column}\"")));
                 Execute($"create view \"{SuiteQlView(record.Name)}\" as select id{columns} from \"{record.Name}\"");
             }
 
@@ -140,24 +150,26 @@ namespace NetSuite.Mock
             var transactions = _records.Where(e => e.IsTransaction).ToList();
             if (transactions.Count != 0)
             {
-                //実物と同じく、ヘッダの部門 (department) の列は無く、場所 (location) は主の行が値を持つ取引では空 (どちらも transactionline の主の行にある)
-                var columns = transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Distinct().Where(e => !string.Equals(e, "department", StringComparison.OrdinalIgnoreCase)).ToList();
+                //実物と同じく、ヘッダの部門 (department)・作成元 (createdfrom) の列は無く、場所 (location) は主の行が値を持つ取引では空 (どれも transactionline の主の行にある)。
+                //営業担当 (salesrep) などは REST の項目の名前の列が無く、別の名前の列 (employee など) が値を持つ
+                var columns = transactions.SelectMany(e => e.Fields.Where(f => f.Stored).Select(f => HeaderColumnName(f.Column))).Distinct().Where(e => !MainLineOnlyColumns.Contains(e)).ToList();
                 //仕入請求・クレジットメモの合計と税は、実物と同じく REST のヘッダの値と符号を逆にして見せる
                 string HeaderColumn(MockRecordType record, MockField field, string c)
-                    => ReversedHeaderTypes.Contains(record.TransactionType) && ReversedHeaderColumns.Contains(c) ? $"-\"{c}\" as \"{c}\"" : SuiteQlColumn(field, $"\"{c}\"");
+                    => ReversedHeaderTypes.Contains(record.TransactionType) && ReversedHeaderColumns.Contains(c) ? $"-\"{c}\" as \"{c}\""
+                        : HeaderColumnName(field.Column) != field.Column ? $"\"{field.Column}\" as \"{c}\"" : SuiteQlColumn(field, $"\"{c}\"");
                 var selects = transactions.Select(record => $"select id, '{record.TransactionType}' as type" +
-                    string.Concat(columns.Select(c => record.Fields.FirstOrDefault(f => f.Column == c) is { } field && !IsMainLineOnly(record, c) ? ", " + HeaderColumn(record, field, c) : $", NULL as \"{c}\"")) +
+                    string.Concat(columns.Select(c => record.Fields.FirstOrDefault(f => HeaderColumnName(f.Column) == c && f.Stored) is { } field && !IsMainLineOnly(record, c) ? ", " + HeaderColumn(record, field, c) : $", NULL as \"{c}\"")) +
                     $" from \"{record.Name}\"");
                 Execute($"create view \"transaction\" as {string.Join(" union all ", selects)}");
             }
 
             //取引の明細の行と主の行を合わせた SuiteQL の transactionline 表。
             //明細の行は mainline・taxline が 'F' (id と linesequencenumber は line)。主の行は取引に 1 行で mainline が 'T' (id と linesequencenumber は 0・uniquekey は取引の id の負の数)、
-            //ヘッダの部門・場所を持つ。受注・請求書・見積・商談の数量と金額は、実物と同じく REST の明細の値と符号を逆にして見せる
+            //ヘッダの部門・場所・作成元を持つ。受注・請求書・見積・商談の数量と金額は、実物と同じく REST の明細の値と符号を逆にして見せる
             var lines = transactions.SelectMany(record => record.Sublists.Select(sublist => (Record: record, Sublist: sublist))).ToList();
             if (transactions.Count != 0)
             {
-                var columns = lines.SelectMany(e => e.Sublist.Fields.Select(f => f.Column))
+                var columns = lines.SelectMany(e => e.Sublist.Fields.Where(f => f.Stored).Select(f => f.Column))
                     .Concat(transactions.SelectMany(e => e.Fields.Select(f => f.Column)).Where(MainLineColumns.Contains))
                     .Distinct(StringComparer.OrdinalIgnoreCase).Where(e => !TransactionLineColumns.Contains(e)).ToList();
                 string LineColumn(MockRecordType record, MockField field)
@@ -167,7 +179,7 @@ namespace NetSuite.Mock
                     return SuiteQlColumn(field, source);
                 }
                 var selects = lines.Select(e => "select s.uniquekey, s.parent as \"transaction\", s.line as id, s.line as linesequencenumber, 'F' as mainline, 'F' as taxline" +
-                    string.Concat(columns.Select(c => e.Sublist.Fields.FirstOrDefault(f => f.Column == c) is { } field ? ", " + LineColumn(e.Record, field) : $", NULL as \"{c}\"")) +
+                    string.Concat(columns.Select(c => e.Sublist.Fields.FirstOrDefault(f => f.Column == c && f.Stored) is { } field ? ", " + LineColumn(e.Record, field) : $", NULL as \"{c}\"")) +
                     $" from \"{e.Record.SublistTable(e.Sublist)}\" s").ToList();
                 selects.AddRange(transactions.Select(record => "select -s.id as uniquekey, s.id as \"transaction\", 0 as id, 0 as linesequencenumber, 'T' as mainline, 'F' as taxline" +
                     string.Concat(columns.Select(c => MainLineColumns.Contains(c) && record.Fields.FirstOrDefault(f => string.Equals(f.Column, c, StringComparison.OrdinalIgnoreCase)) is { } field
@@ -188,7 +200,15 @@ namespace NetSuite.Mock
         static readonly HashSet<string> TransactionLineColumns = new(StringComparer.OrdinalIgnoreCase) { "uniquekey", "transaction", "id", "linesequencenumber", "mainline", "taxline" };
 
         //主の行が持つヘッダの項目。場所は、実物で主の行だけが値を持つと確かめた取引 (transaction.type) では transaction の表で空にする
-        static readonly HashSet<string> MainLineColumns = new(StringComparer.OrdinalIgnoreCase) { "department", "location" };
+        static readonly HashSet<string> MainLineColumns = new(StringComparer.OrdinalIgnoreCase) { "department", "location", "createdfrom" };
+        //transaction の表に列が無く、主の行だけが持つヘッダの項目
+        static readonly HashSet<string> MainLineOnlyColumns = new(StringComparer.OrdinalIgnoreCase) { "department", "createdfrom" };
+        //transaction の表での列の名前が REST の項目の名前と違うヘッダの項目 (実物: 営業担当・受注と発注の状態・請求書の入金済みと残額)
+        static readonly Dictionary<string, string> HeaderColumnNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["salesrep"] = "employee", ["orderstatus"] = "status", ["amountpaid"] = "foreignamountpaid", ["amountremaining"] = "foreignamountunpaid",
+        };
+        static string HeaderColumnName(string column) => HeaderColumnNames.TryGetValue(column, out var name) ? name : column;
         static readonly HashSet<string> MainLineLocationTypes = new(StringComparer.OrdinalIgnoreCase) { "SalesOrd", "CustInvc", "Estimate", "Opprtnty", "CustCred", "ItemRcpt" };
         static bool IsMainLineOnly(MockRecordType record, string column)
             => string.Equals(column, "location", StringComparison.OrdinalIgnoreCase) && MainLineLocationTypes.Contains(record.TransactionType);
@@ -876,7 +896,7 @@ namespace NetSuite.Mock
             MockSuiteQl.QueryResult result;
             try
             {
-                var sql = MockSuiteQl.Prepare(query, parameters.Count, SuiteQlTable);
+                var sql = MockSuiteQl.Prepare(query, parameters.Count, SuiteQlTable, _longTextColumns);
                 lock (_lock) result = MockSuiteQl.Execute(_db, sql, parameters, limit, offset);
             }
             catch (MockSqlException e)

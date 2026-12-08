@@ -12,6 +12,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     /// </summary>
     public class NetSuiteConnector : IDataSourceConnector
     {
+        /// <summary>
+        /// REST で読む列 (SuiteQL に列が無い項目) の型名 (<see cref="DbColumnDefinition.RawDbTypeName"/>) の先頭に付く印。後ろは種類 ("REST NUMBER" など)。
+        /// この列は、レコードを行ごとに REST で読んで値にする。読み書きはできるが、検索条件・並び・集計・リンクには使えない。
+        /// </summary>
+        public const string RestColumnTypePrefix = "REST ";
+
         const int MaxPageSize = 1000;
 
         readonly NetSuiteConnection _connection;
@@ -74,7 +80,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var select = SuiteQlBuilder.Select(query, definitions.Get);
             var items = await ReadAsync(select);
             var rows = items.Select(e => ToRow(select, e)).ToList();
-            if (select.Sublists.Count != 0) await ReadSublistsAsync(select, items, rows);
+            if (select.Sublists.Count != 0 || select.RestColumns.Count != 0) await ReadRecordColumnsAsync(select, items, rows);
             if (select.Attachments.Count != 0) await ReadAttachmentsAsync(select, items, rows);
             var result = new ConnectorSelectResult { Rows = rows };
             //件数は count の文で数える (SuiteQL の応答の totalResults は実物で確かめていない。Docs/03 の Q-D6)
@@ -190,8 +196,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         static bool IsAllUnknown(bool[] unknown, int checkedCount) => 2 <= checkedCount && unknown.Count(e => e) == checkedCount;
 
         //SuiteQL が文そのものを受け付けなかった (400。transaction の表は無い列で 500 を返す)
-        static bool IsQueryRejected(NetSuiteException e)
-            => e.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.InternalServerError;
+        static bool IsQueryRejected(NetSuiteException e) => NetSuiteConnection.IsQueryRejected(e);
 
         //レコードの定義 (REST のメタデータ) にあっても、SuiteQL には列が無い項目がある。NetSuite はどの列かを言わないことがある (transaction の表は 500 だけ返す) ので、
         //文が受け付けられなかったときだけ、その文が使う列を 1 つずつ読んで、無い列を名指しする。
@@ -207,7 +212,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     if (!await CanReadKeyAsync(table)) return null;
                 }
                 //id は上で読めた
-                var probed = await ProbeColumnsAsync(select.SourceColumns.Select(e => (e.Column, e.SqlTable)).ToList(), select.SourceColumns.Select(e => e.Column == KeyColumn).ToList());
+                var probed = await ProbeColumnsAsync(select.SourceColumns.Select(e => (e.SqlColumn, e.SqlTable)).ToList(), select.SourceColumns.Select(e => e.Column == KeyColumn).ToList());
                 for (var i = 0; i < unknown.Length; i++) unknown[i] = probed[i];
             }
             catch (NetSuiteException)
@@ -220,8 +225,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (fields.Count == 0) return null;
             return new NetSuiteException(
                 $"NetSuite cannot read the following field(s) with SuiteQL: {string.Join(", ", fields)}. " +
-                "They exist in the record (REST) but not as SuiteQL columns, so they cannot be used in a list, a search condition, a sort or an aggregate. " +
-                $"Remove them from the module, or use them only for writing. ({error.Message})",
+                "They exist in the record (REST) but not as SuiteQL columns. Update the NetSuite metadata in the designer: after the update, such fields of a record are read through REST " +
+                $"(they can be read as columns of the main record and saved, but not used in a search condition, a sort, an aggregate or through a link), and such fields of a line table are no longer columns. ({error.Message})",
                 NetSuiteErrorKind.NotSupported, error);
         }
 
@@ -275,21 +280,24 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         }
 
         //明細の列: 行ごとにレコードを明細つきで読み、行の JSON 配列の文字列にする (同時に送る数は接続の同時実行の枠まで)
-        async Task ReadSublistsAsync(SuiteQlSelect select, List<Dictionary<string, string?>> items, List<object?[]> rows)
+        //明細の列と REST で読む項目の列を、行ごとにレコードを REST で 1 回読んで埋める
+        async Task ReadRecordColumnsAsync(SuiteQlSelect select, List<Dictionary<string, string?>> items, List<object?[]> rows)
         {
             await Task.WhenAll(items.Select(async (item, index) =>
             {
                 var row = rows[index];
                 item.TryGetValue(select.IdSourceName, out var id);
                 JsonDocument? document;
+                var isRestRecord = true;
                 try
                 {
                     document = string.IsNullOrEmpty(id) ? null : await _connection.GetRecordAsync(select.Table, id);
                 }
-                catch (NetSuiteException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && CanReadLinesBySuiteQl(select))
+                catch (NetSuiteException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && (select.Sublists.Count == 0 || CanReadLinesBySuiteQl(select)))
                 {
-                    //REST がレコードの読み出しを断る取引がある (ワークフローでロックされた取引など)。明細の行は SuiteQL から読む
-                    document = await ReadLinesBySuiteQlAsync(select.Table, select.Sublists[0].Sublist!, id!);
+                    //REST がレコードの読み出しを断る取引がある (ワークフローでロックされた取引など)。明細の行は SuiteQL から読む。REST で読む項目は読めないので空
+                    document = select.Sublists.Count == 0 ? null : await ReadLinesBySuiteQlAsync(select.Table, select.Sublists[0].Sublist!, id!);
+                    isRestRecord = false;
                 }
                 using var record = document;
                 foreach (var column in select.Sublists)
@@ -297,7 +305,54 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     //読んでいる間に消されたレコードは明細なし
                     row[column.Index] = record == null ? null : NetSuiteSublistJson.ToColumnValue(record.RootElement, column.Sublist!);
                 }
+                foreach (var column in select.RestColumns)
+                {
+                    row[column.Index] = record == null || !isRestRecord ? null : ToRestColumnValue(record.RootElement, column.RestField!);
+                }
             }));
+        }
+
+        /// <summary>
+        /// レコード (REST の GET の応答) の項目の値を、列の型の値にする (SuiteQL に列が無い項目用)。
+        /// 参照・選択は id の文字、日付は DateOnly、日時は UTC の DateTime。値が無い・列の型に読めない形 (入れ子のレコード・配列) は null。
+        /// </summary>
+        internal static object? ToRestColumnValue(JsonElement record, NetSuiteFieldDefinition field)
+        {
+            if (record.ValueKind != JsonValueKind.Object || !record.TryGetProperty(field.RestName, out var value)) return null;
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                //参照・選択は {id, refName}。それ以外の入れ子 (サブレコード・集まり) は列の値にしない
+                if (!value.TryGetProperty("id", out var id) || value.TryGetProperty("items", out _)) return null;
+                value = id;
+            }
+            string? text;
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.String: text = value.GetString(); break;
+                case JsonValueKind.Number: text = value.GetRawText(); break;
+                case JsonValueKind.True: text = "T"; break;
+                case JsonValueKind.False: text = "F"; break;
+                default: return null;
+            }
+            if (string.IsNullOrEmpty(text)) return null;
+            switch (field.Kind)
+            {
+                case NetSuiteFieldKind.Boolean:
+                    return text == "T" || string.Equals(text, "true", StringComparison.OrdinalIgnoreCase);
+                case NetSuiteFieldKind.Integer:
+                    return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer) ? integer : null;
+                case NetSuiteFieldKind.Number:
+                    return decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number : null;
+                case NetSuiteFieldKind.Date:
+                    //REST の日付は yyyy-MM-dd (時刻つきで返っても日付の部分だけを読む)
+                    return 10 <= text.Length && DateOnly.TryParseExact(text[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+                case NetSuiteFieldKind.DateTime:
+                    //REST の日時は時差つき (Z)。SuiteQL で読む日時と同じく UTC の値にする
+                    return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dateTime)
+                        ? DateTime.SpecifyKind(dateTime.UtcDateTime, DateTimeKind.Unspecified) : null;
+                default:
+                    return text;
+            }
         }
 
         //読む明細の列が、transactionline の行がそのまま行になる明細 (明細の表にしているもの) だけか

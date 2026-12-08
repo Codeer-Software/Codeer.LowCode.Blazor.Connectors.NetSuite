@@ -81,6 +81,43 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.DesignerTest.Harness
                 }),
             });
 
+        /// <summary>
+        /// NetSuite のデータソースの表を使うモジュールを Modules に書く。フィールドは Id と、名前 → 列 の数のフィールド。一覧のレイアウト (名前なし) に listFields を並べる。
+        /// suppressed は、その一覧のレイアウトで抑止するデザインチェックの指摘のコード。
+        /// </summary>
+        public void WriteModuleWithList(string moduleName, string tableName, Dictionary<string, string> numberFields, string[] listFields, string[]? suppressed = null, string[]? dataOnlyFields = null, string[]? cellDetailFields = null)
+        {
+            var fields = new JsonArray(new JsonObject
+            {
+                ["DbColumn"] = "id",
+                ["Name"] = "Id",
+                ["TypeFullName"] = "Codeer.LowCode.Blazor.Repository.Design.IdFieldDesign",
+            });
+            foreach (var (name, column) in numberFields)
+            {
+                fields.Add(new JsonObject { ["DbColumn"] = column, ["Name"] = name, ["TypeFullName"] = "Codeer.LowCode.Blazor.Repository.Design.NumberFieldDesign" });
+            }
+            var list = new JsonObject { ["Elements"] = new JsonArray(new JsonArray(listFields.Select(e => (JsonNode)new JsonObject { ["FieldName"] = e }).ToArray())) };
+            if (dataOnlyFields != null) list["DataOnlyFields"] = new JsonArray(dataOnlyFields.Select(e => (JsonNode)e).ToArray());
+            //セルに出す詳細のレイアウト ("Cell") を足す
+            var detailLayouts = new JsonObject();
+            if (cellDetailFields != null)
+            {
+                list["Elements"]![0]!.AsArray().Add(new JsonObject { ["DetailLayoutName"] = "Cell" });
+                detailLayouts["Cell"] = new JsonObject { ["DataOnlyFields"] = new JsonArray(cellDetailFields.Select(e => (JsonNode)e).ToArray()) };
+            }
+            if (suppressed != null) list["SuppressedDesignChecks"] = new JsonArray(suppressed.Select(e => (JsonNode)e).ToArray());
+            WriteJson(Path.Combine("Modules", moduleName + ".mod.json"), new JsonObject
+            {
+                ["Name"] = moduleName,
+                ["DataSourceName"] = DataSourceName,
+                ["DbTable"] = tableName,
+                ["Fields"] = fields,
+                ["ListLayouts"] = new JsonObject { [""] = list },
+                ["DetailLayouts"] = detailLayouts,
+            });
+        }
+
         void WriteJson(string name, JsonNode node)
             => File.WriteAllText(Path.Combine(Directory, name), node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 

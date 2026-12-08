@@ -70,12 +70,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         static bool IsUnreadable(NetSuiteException e) => e.Kind is NetSuiteErrorKind.NotFound or NetSuiteErrorKind.InvalidRequest or NetSuiteErrorKind.PermissionDenied;
 
         /// <summary>
-        /// アカウントの全部のレコード種別の定義を NetSuite から読む (メタ情報の更新用。要求の数はレコード種別の数の 2 倍ほど)。
+        /// アカウントの全部のレコード種別の定義を NetSuite から読み、項目を SuiteQL で確かめて印を付ける (メタ情報の更新用。要求の数は、定義を読むのにレコード種別の数の 2 倍ほど + <see cref="CheckSuiteQlColumnsAsync"/> の分)。
         /// 取り込むのは、取引の対応表にある取引と、SuiteQL に同じ名前の表があるレコード (コネクターが一覧・検索で読めるもの)。
         /// 対応表に無い取引・SuiteQL の表が無いレコード・定義が読めないレコードは入れない。取引の後ろに、その明細の表を並べる。表名は小文字。
         /// </summary>
-        /// <param name="progress">レコード種別を 1 つ読み終えるたびに知らせる先 (取り込まなかったものも含む)。</param>
-        /// <param name="cancellationToken">中止の合図。まだ始めていないレコード種別を読まずに OperationCanceledException で終わる (送った要求は応答まで待つ)。</param>
+        /// <param name="progress">レコード種別を 1 つ読み終えるたびに知らせる先 (取り込まなかったものも含む)。続けて、項目を確かめる間は列のまとまりを 1 つ確かめ終えるたび。</param>
+        /// <param name="cancellationToken">中止の合図。まだ始めていないレコード種別・問い合わせを送らずに OperationCanceledException で終わる (送った要求は応答まで待つ)。</param>
         internal async Task<List<NetSuiteRecordDefinition>> FetchRecordDefinitionsAsync(IProgress<NetSuiteMetadataProgress>? progress = null, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -108,7 +108,123 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     if (lineTables.Remove(line.Name, out var table)) list.Add(table);
                 }
             }
+            await CheckSuiteQlColumnsAsync(list, progress, cancellationToken);
             return list;
+        }
+
+        //列を確かめる問い合わせ 1 回に並べる列の数
+        const int ColumnCheckChunkSize = 40;
+
+        /// <summary>SuiteQL が文を受け付けなかった (列が無い・その列に使えない書き方)。500 は一時的な障害でも返る。</summary>
+        internal static bool IsQueryRejected(NetSuiteException e)
+            => e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.InternalServerError;
+
+        /// <summary>
+        /// 定義の項目を SuiteQL で確かめて印を付ける (メタ情報の更新用):
+        /// ・SuiteQL に同じ名前の列が無い項目 (<see cref="NetSuiteFieldDefinition.IsInSuiteQl"/> = false。値を保存しないカスタム項目・SuiteQL での名前が違う項目)
+        /// ・長い文字の項目 (<see cref="NetSuiteFieldDefinition.IsLongText"/>。列どうしの = を SuiteQL が受け付けない文字の列)
+        /// 列をまとめて問い合わせ、断られたまとまりだけ半分に分けて絞り込む (取引のレコードは同じ transaction の表なので、同じ列は 1 回だけ確かめる)。
+        /// 確かめる表と列は、読み出しの文と同じ <see cref="NetSuiteRecordDefinition.GetSqlTable"/> / <see cref="NetSuiteRecordDefinition.GetSqlColumn"/> (取引のヘッダの一部は表・名前が違う)。
+        /// 500 は一時的な障害でも返るので、最後の 1 列は 2 回とも断られたときだけ決め、決める直前にその表の必ず在る列 (id) が読めることを確かめる (読めなければ障害なので更新を失敗にする)。
+        /// 始めに id が読めない表は、取引でないレコードの表 (定義を読むときに読めた表) なら障害なので更新を失敗にする。
+        /// 取引の表 (transaction / transactionline。ロールで読めない 403 / 404 も含む) なら項目を確かめない (印なし)。ただし終わりに読めるようになっていたら、始めの失敗は障害なので更新を失敗にする。
+        /// 要求の数は、列の数 / 40 の 2 倍ほど + 断られた列ごとに十数回。
+        /// </summary>
+        internal async Task CheckSuiteQlColumnsAsync(List<NetSuiteRecordDefinition> records, IProgress<NetSuiteMetadataProgress>? progress, CancellationToken cancellationToken)
+        {
+            var comparer = StringComparer.OrdinalIgnoreCase;
+            var fields = records.SelectMany(record => record.Fields
+                .Where(field => field.Kind is not (NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments) && !comparer.Equals(field.Column, record.KeyColumn))
+                .Select(field => (Table: record.GetSqlTable(field.Column), Column: record.GetSqlColumn(field.Column), Field: field))).ToList();
+
+            //unreadableToo: 表そのものが無い・ロールで読めない (403 / 404) も「断られた」に数える (取引の表の必ず在る列を読むときだけ)
+            async Task<bool> IsAcceptedAsync(string sql, bool unreadableToo = false)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    await QuerySuiteQlAsync(sql, new(), 1, 0);
+                    return true;
+                }
+                catch (NetSuiteException e) when (IsQueryRejected(e) || (unreadableToo && IsUnreadable(e)))
+                {
+                    return false;
+                }
+            }
+            static string KeySql(string table) => $"select nsc.id from {table} nsc";
+            static NetSuiteException Unstable(string table)
+                => new($"NetSuite did not accept queries on '{table}' for a while during the field check. Update the NetSuite metadata again.", NetSuiteErrorKind.ServiceUnavailable);
+
+            //必ず在る列 (id) が読めるか。1 回の 500 では決めない
+            async Task<bool> IsReadableAsync(string table) => await IsAcceptedAsync(KeySql(table)) || await IsAcceptedAsync(KeySql(table));
+
+            //必ず在る列が読める表だけを確かめる。取引でないレコードの表は、定義を読むときに読めると確かめてあるので、読めなければ障害。
+            //取引の表 (transaction / transactionline) はここが最初なので、読めなければ確かめない (列の有無を判断できないので印を付けない)
+            var verified = records.Where(record => !record.IsLineTable && SuiteQl.GetTransactionType(record.Name) == null).Select(record => record.Name).ToHashSet(comparer);
+            var tables = fields.Select(e => e.Table).Distinct(comparer).ToList();
+            var readable = new ConcurrentDictionary<string, bool>(comparer);
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = Settings.MaxConcurrency, CancellationToken = cancellationToken };
+            await Parallel.ForEachAsync(tables, parallel, async (table, _) =>
+            {
+                var isVerified = verified.Contains(table);
+                readable[table] = isVerified ? await IsReadableAsync(table) : await IsAcceptedAsync(KeySql(table), true) || await IsAcceptedAsync(KeySql(table), true);
+                if (!readable[table] && isVerified) throw Unstable(table);
+            });
+
+            List<(string Table, List<string> Columns)> Chunks(Func<NetSuiteFieldDefinition, bool> filter)
+                => fields.Where(e => readable[e.Table] && filter(e.Field)).GroupBy(e => e.Table, comparer)
+                    .SelectMany(g => g.Select(e => e.Column).Distinct(comparer).Chunk(ColumnCheckChunkSize).Select(c => (g.Key, c.ToList()))).ToList();
+            var existenceChunks = Chunks(_ => true);
+            var longTextChunks = Chunks(field => field.Kind == NetSuiteFieldKind.String);
+            var total = existenceChunks.Count + longTextChunks.Count;
+            var completed = 0;
+            progress?.Report(new NetSuiteMetadataProgress(Settings.Name, 0, total, null, true));
+
+            //断られた列を rejected に入れる
+            async Task FindRejectedAsync(string table, List<string> columns, Func<string, List<string>, string> createSql, ConcurrentDictionary<(string, string), bool> rejected)
+            {
+                if (columns.Count == 0 || await IsAcceptedAsync(createSql(table, columns))) return;
+                if (columns.Count == 1)
+                {
+                    if (await IsAcceptedAsync(createSql(table, columns))) return;
+                    //決める直前に、表そのものは読めることを確かめる (障害の間に断られたものを「列が無い」「長い文字」と書かない)
+                    if (!await IsReadableAsync(table)) throw Unstable(table);
+                    rejected[(table.ToLowerInvariant(), columns[0].ToLowerInvariant())] = true;
+                    return;
+                }
+                var half = columns.Count / 2;
+                await FindRejectedAsync(table, columns.Take(half).ToList(), createSql, rejected);
+                await FindRejectedAsync(table, columns.Skip(half).ToList(), createSql, rejected);
+            }
+            async Task RunAsync(List<(string Table, List<string> Columns)> chunks, Func<string, List<string>, string> createSql, ConcurrentDictionary<(string, string), bool> rejected, Func<string, string, bool>? skip = null)
+            {
+                await Parallel.ForEachAsync(chunks, parallel, async (chunk, _) =>
+                {
+                    await FindRejectedAsync(chunk.Table, skip == null ? chunk.Columns : chunk.Columns.Where(c => !skip(chunk.Table, c)).ToList(), createSql, rejected);
+                    progress?.Report(new NetSuiteMetadataProgress(Settings.Name, Interlocked.Increment(ref completed), total, null, true));
+                });
+            }
+
+            //列が在るか: 列を並べて 1 行読む
+            var missing = new ConcurrentDictionary<(string, string), bool>();
+            await RunAsync(existenceChunks, (table, columns) => $"select {string.Join(", ", columns.Select(c => "nsc." + c))} from {table} nsc", missing);
+            bool IsMissing(string table, string column) => missing.ContainsKey((table.ToLowerInvariant(), column.ToLowerInvariant()));
+
+            //長い文字の列か: 列どうしの = (行は読まない)。在る文字の列だけ
+            var longText = new ConcurrentDictionary<(string, string), bool>();
+            await RunAsync(longTextChunks, (table, columns) => $"select nsc.id from {table} nsc where 1=0 and ({string.Join(" or ", columns.Select(c => $"nsc.{c} = nsc.{c}"))})", longText, IsMissing);
+
+            //始めに読めなかった表が読めるようになっていたら、始めの失敗は障害 (確かめていない項目を、確かめたファイルとして書かない)
+            await Parallel.ForEachAsync(tables.Where(table => !readable[table]), parallel, async (table, _) =>
+            {
+                if (await IsAcceptedAsync(KeySql(table), true)) throw Unstable(table);
+            });
+
+            foreach (var (table, column, field) in fields)
+            {
+                field.IsInSuiteQl = !IsMissing(table, column);
+                field.IsLongText = field.IsInSuiteQl && longText.ContainsKey((table.ToLowerInvariant(), column.ToLowerInvariant()));
+            }
         }
 
         /// <summary>レコード種別の名前の一覧 (GET record/v1/metadata-catalog)。</summary>

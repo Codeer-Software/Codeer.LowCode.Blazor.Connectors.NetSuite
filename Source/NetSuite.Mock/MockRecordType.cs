@@ -40,6 +40,17 @@ namespace NetSuite.Mock
         /// <summary>読み取り専用 (メタデータに readOnly: true を書く。書き込みは拒まない)。</summary>
         public bool ReadOnly { get; init; }
 
+        /// <summary>
+        /// 値を保存する項目か (mock-data.json の "stored"。省略は true)。false は「値を保存しない」カスタム項目で、実物と同じく REST とメタデータには出るが SuiteQL に列が無い。
+        /// </summary>
+        public bool Stored { get; init; } = true;
+
+        /// <summary>
+        /// 長い文字の項目 (mock-data.json の "longText": true。型は string)。実物と同じく、SuiteQL は比較 (= / &lt;&gt; / 大小 / in)・group by・集計の関数を受け付けない
+        /// (like・is null・並びは受け付ける)。メタデータではほかの文字の項目と見分けが付かない。
+        /// </summary>
+        public bool LongText { get; init; }
+
         /// <summary>選択肢 (<see cref="MockFieldType.Select"/> のとき)。内部の値 → 表示名 (refName)。</summary>
         public List<KeyValuePair<string, string>> Values { get; init; } = new();
     }
@@ -342,7 +353,7 @@ namespace NetSuite.Mock
                 if (list.Any(e => e.Column == field.Name.ToLowerInvariant())) throw new InvalidDataException($"{where}: the name is used twice (names are compared in lower case).");
 
                 string typeName;
-                bool required = false, readOnly = false;
+                bool required = false, readOnly = false, stored = true, longText = false;
                 string target = string.Empty, title = string.Empty;
                 var values = new List<KeyValuePair<string, string>>();
                 if (field.Value.ValueKind == JsonValueKind.String)
@@ -356,6 +367,8 @@ namespace NetSuite.Mock
                     if (field.Value.TryGetProperty("record", out var rec) && rec.ValueKind == JsonValueKind.String) target = rec.GetString()!;
                     if (field.Value.TryGetProperty("title", out var ti) && ti.ValueKind == JsonValueKind.String) title = ti.GetString()!;
                     if (field.Value.TryGetProperty("readOnly", out var ro)) readOnly = ro.ValueKind == JsonValueKind.True;
+                    if (field.Value.TryGetProperty("stored", out var st)) stored = st.ValueKind != JsonValueKind.False;
+                    if (field.Value.TryGetProperty("longText", out var lt)) longText = lt.ValueKind == JsonValueKind.True;
                     if (field.Value.TryGetProperty("values", out var vs))
                     {
                         if (vs.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"{where}: \"values\" must be an object {{ \"<value>\": \"<display name>\" }}.");
@@ -384,7 +397,8 @@ namespace NetSuite.Mock
                 };
                 if (kind == MockFieldType.Select && values.Count == 0) throw new InvalidDataException($"{where}: a select needs \"values\": {{ \"<value>\": \"<display name>\" }}.");
                 if (kind == MockFieldType.Reference && string.IsNullOrEmpty(target)) throw new InvalidDataException($"{where}: a reference needs \"record\": \"<record name>\".");
-                list.Add(new MockField { Name = field.Name, Type = kind, Record = target, Required = required, Title = title, ReadOnly = readOnly, Values = values });
+                if (longText && kind != MockFieldType.String) throw new InvalidDataException($"{where}: \"longText\" is for a string.");
+                list.Add(new MockField { Name = field.Name, Type = kind, Record = target, Required = required, Title = title, ReadOnly = readOnly, Stored = stored, LongText = longText, Values = values });
             }
         }
     }

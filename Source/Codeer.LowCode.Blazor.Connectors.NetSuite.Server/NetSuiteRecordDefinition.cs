@@ -46,6 +46,21 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// <summary>明細 (<see cref="NetSuiteFieldKind.Sublist"/>) の行の項目。line を含む。</summary>
         public List<NetSuiteFieldDefinition> SublistFields { get; init; } = new();
 
+        /// <summary>
+        /// SuiteQL に同じ名前の列があるか (メタ情報の更新のときに確かめる)。無い項目 (値を保存しないカスタム項目・SuiteQL での名前が違う項目など) は
+        /// SuiteQL では読めないので、レコードの表では REST で読む列にし (行ごとにレコードを読む。条件・並び・集計・結合には使えない)、明細の表では列にしない (ファイルには残す)。
+        /// 確かめる前の版が書いたファイルの項目は true。
+        /// 値を変えるのは、定義を作っている間 (メタ情報の更新) だけ。
+        /// </summary>
+        public bool IsInSuiteQl { get; set; } = true;
+
+        /// <summary>
+        /// 長い文字の項目 (SuiteQL が = などの比較・集計を受け付けない列。メタ情報の更新のときに確かめる)。
+        /// 等しい / 等しくない / In は like で書き、大小の比較・集計の軸と値にはできない。部分一致・空の判定・並びはほかの文字の列と同じ。
+        /// 値を変えるのは、定義を作っている間 (メタ情報の更新) だけ。
+        /// </summary>
+        public bool IsLongText { get; set; }
+
         /// <summary>明細の行の項目を REST の名前で探す (大文字・小文字を区別する)。</summary>
         public NetSuiteFieldDefinition? FindSublistField(string restName) => SublistFields.FirstOrDefault(e => e.RestName == restName);
     }
@@ -74,6 +89,23 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         public NetSuiteFieldDefinition? FindByColumn(string column)
             => Fields.FirstOrDefault(e => string.Equals(e.Column, column, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// その列を持つ SuiteQL の表。明細の表の列と、取引のヘッダのうち主の行から読む列は transactionline、取引のほかの列は transaction、それ以外はレコードと同じ名前の表。
+        /// </summary>
+        internal string GetSqlTable(string column)
+        {
+            if (IsLineTable) return "transactionline";
+            if (SuiteQl.GetTransactionType(Name) == null) return Name;
+            return SuiteQl.GetMainLineColumns(Name)?.Contains(column) == true ? "transactionline" : "transaction";
+        }
+
+        /// <summary>
+        /// その列の、<see cref="GetSqlTable"/> の表での列の名前。ほとんどは同じ名前で、取引のヘッダの一部だけ違う (営業担当 salesrep → employee など)。
+        /// メタ情報の更新で項目を確かめるときも、読み出しの文を作るときも、表と列はこの 2 つで決める。
+        /// </summary>
+        internal string GetSqlColumn(string column)
+            => IsLineTable ? column : SuiteQl.GetHeaderColumnName(Name, column) ?? column;
 
         /// <summary>添付ファイルの仮想の列の名前。</summary>
         internal const string AttachmentsColumn = "files";
@@ -122,7 +154,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public DbTableDefinition ToTableDefinition()
         {
             var table = new DbTableDefinition { Name = Name };
-            foreach (var field in Fields)
+            //SuiteQL に列が無い項目は、レコードなら REST で読む列にする (読み書きだけ。条件・並び・集計・結合には使えない)。
+            //明細の表は SuiteQL の行だけで作るので、列にしない
+            foreach (var field in Fields.Where(e => e.IsInSuiteQl || !IsLineTable))
             {
                 var (netType, rawType) = field.Kind switch
                 {
@@ -143,7 +177,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 {
                     Name = field.Column,
                     NetTypeFullName = netType.FullName!,
-                    RawDbTypeName = rawType,
+                    RawDbTypeName = field.IsInSuiteQl ? rawType : NetSuiteConnector.RestColumnTypePrefix + rawType,
                     //メタ情報の必須 (required) をそのまま返す (デザイナが必須を提案する)。本体はコネクターの列の空の値を置き換えない。
                     //必須かどうかは最後には NetSuite が保存のときに確かめる
                     IsNullable = field.IsNullable,

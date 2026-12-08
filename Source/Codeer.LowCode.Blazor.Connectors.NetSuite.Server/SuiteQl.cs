@@ -15,6 +15,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public bool IsNumericExpression { get; init; }
         /// <summary>明細の列 (<see cref="NetSuiteFieldKind.Sublist"/>) の定義。SuiteQL では読まず、行ごとに REST で読む。</summary>
         public NetSuiteFieldDefinition? Sublist { get; init; }
+        /// <summary>REST で読む項目 (SuiteQL に列が無い項目) の定義。SuiteQL では読まず、行ごとに REST で読む。</summary>
+        public NetSuiteFieldDefinition? RestField { get; init; }
     }
 
     class SuiteQlSelect
@@ -30,11 +32,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public List<SuiteQlResultColumn> Columns { get; init; } = new();
         /// <summary>明細の列。行ごとに <see cref="Table"/> のレコードを REST で読んで値にする。</summary>
         public List<SuiteQlResultColumn> Sublists { get; init; } = new();
+        /// <summary>REST で読む項目の列 (SuiteQL に列が無い項目)。行ごとに <see cref="Table"/> のレコードを REST で読んで値にする (明細の列と同じ読み出しを使う)。</summary>
+        public List<SuiteQlResultColumn> RestColumns { get; init; } = new();
         /// <summary>添付ファイルの仮想の列 (<see cref="NetSuiteFieldKind.Attachments"/>)。読んだ行の全部を 1 回の保存検索で引き当てる。</summary>
         public List<SuiteQlResultColumn> Attachments { get; init; } = new();
         /// <summary>主表のレコード名 (REST のレコード名)。</summary>
         public string Table { get; init; } = string.Empty;
-        /// <summary>SuiteQL の結果での主表の internal ID の列名 (明細・添付の列があるとき)。</summary>
+        /// <summary>SuiteQL の結果での主表の internal ID の列名 (明細・REST で読む項目・添付の列があるとき)。</summary>
         public string IdSourceName { get; init; } = string.Empty;
         /// <summary>文が読む列 (レコード名・列名・SuiteQL で読む表)。文が失敗したとき、SuiteQL に無い列を見つけるのに使う。</summary>
         public List<SuiteQlSourceColumn> SourceColumns { get; init; } = new();
@@ -48,6 +52,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         public string Column { get; init; } = string.Empty;
         /// <summary>SuiteQL で実際に読む表 (取引は transaction、主の行から読む列と明細の表は transactionline)。</summary>
         public string SqlTable { get; init; } = string.Empty;
+        /// <summary>SuiteQL で実際に読む列 (ほとんどは <see cref="Column"/> と同じ。取引のヘッダの一部は名前が違う)。</summary>
+        public string SqlColumn { get; init; } = string.Empty;
     }
 
     /// <summary>
@@ -184,18 +190,42 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         //取引のヘッダの項目のうち、SuiteQL の transaction 表に列が無い (department)・列はあるが値が入らない (location) もので、
         //取引の主の行 (transactionline の mainline = 'T'。取引に 1 行) が値を持つもの (取引 → 列)。
-        //実物で、主の行が取引にちょうど 1 行あることと、その値が REST のヘッダの値と一致することを確かめた取引・列だけを載せる (2026-11-27)。
-        //値の入った取引が無くて確かめられなかった列 (class など) と取引 (仕入請求など)、主の行が 1 行でない取引 (仕訳) は載せない
+        //実物で、主の行が取引にちょうど 1 行あることと、その値が REST のヘッダの値と一致することを確かめた取引・列だけを載せる (2026-11-27・作成元と残りの取引の部門は 2026-12-08)。
+        //値の入った取引が無くて確かめられなかった列 (class など) と取引 (仕入請求など)、主の行が 1 行でない取引 (仕訳) は載せない。
+        //作成元 (createdfrom) は、主の行に値があるのに REST が返さない取引 (見積・受注など) があるので、値の入った取引で一致した取引だけ
         static readonly Dictionary<string, HashSet<string>> _mainLineColumns = new(StringComparer.OrdinalIgnoreCase)
         {
             ["salesorder"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
-            ["invoice"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["invoice"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location", "createdfrom" },
             ["estimate"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
             ["opportunity"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
             ["purchaseorder"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
-            ["creditmemo"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
-            ["itemreceipt"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location" },
+            ["creditmemo"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location", "createdfrom" },
+            ["itemreceipt"] = new(StringComparer.OrdinalIgnoreCase) { "department", "location", "createdfrom" },
+            ["customerdeposit"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["customerpayment"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["depositapplication"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["inventoryadjustment"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["inventorytransfer"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
+            ["purchaserequisition"] = new(StringComparer.OrdinalIgnoreCase) { "department" },
         };
+
+        //取引のヘッダの項目のうち、SuiteQL の transaction 表での列の名前が REST の項目の名前と違うもの (取引 → REST の項目 → transaction の列)。
+        //実物で、値の入った取引の値が REST のヘッダの値と一致することを確かめた取引・列だけを載せる (2026-12-08)。
+        //営業担当 = employee、受注・発注の状態 = status (1 文字の符号)、請求書の入金済み・残額 = 取引の通貨での額
+        static readonly Dictionary<string, Dictionary<string, string>> _headerColumnNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["salesorder"] = new(StringComparer.OrdinalIgnoreCase) { ["salesrep"] = "employee", ["orderstatus"] = "status" },
+            ["invoice"] = new(StringComparer.OrdinalIgnoreCase) { ["salesrep"] = "employee", ["amountpaid"] = "foreignamountpaid", ["amountremaining"] = "foreignamountunpaid" },
+            ["estimate"] = new(StringComparer.OrdinalIgnoreCase) { ["salesrep"] = "employee" },
+            ["opportunity"] = new(StringComparer.OrdinalIgnoreCase) { ["salesrep"] = "employee" },
+            ["creditmemo"] = new(StringComparer.OrdinalIgnoreCase) { ["salesrep"] = "employee" },
+            ["purchaseorder"] = new(StringComparer.OrdinalIgnoreCase) { ["orderstatus"] = "status" },
+        };
+
+        /// <summary>取引のヘッダの項目の、SuiteQL の transaction 表での列の名前。REST の項目の名前と同じなら null。</summary>
+        internal static string? GetHeaderColumnName(string recordType, string column)
+            => _headerColumnNames.TryGetValue(recordType, out var names) && names.TryGetValue(column, out var name) ? name : null;
 
         /// <summary>取引のヘッダの項目のうち、取引の主の行 (transactionline の mainline = 'T') から読む列。無ければ null。</summary>
         internal static HashSet<string>? GetMainLineColumns(string recordType) => _mainLineColumns.TryGetValue(recordType, out var columns) ? columns : null;

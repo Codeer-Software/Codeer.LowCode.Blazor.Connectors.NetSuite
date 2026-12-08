@@ -182,7 +182,47 @@ namespace NetSuite.Mock
             return 0 <= alias && tokens[dot].IsSymbol(".") && tokens[column].IsIdentifier && tokens[alias].IsIdentifier ? alias : -1;
         }
 
+
         static readonly HashSet<string> _comparisonSymbols = new() { "=", "<>", "!=", "<", ">", "<=", ">=" };
+        static readonly HashSet<string> _aggregateFunctions = new(StringComparer.OrdinalIgnoreCase) { "min", "max", "sum", "avg", "count", "distinct" };
+
+        //SuiteQL は、長い文字の列の比較 (= / <> / 大小 / in。相手が値でも列でも)・group by・集計の関数を受け付けない
+        //(実物で 400「無効またはサポートされていない検索」。通るもの: select・like / not like・is null・order by。2026-12-08 に確かめた)
+        static void CheckLongTextColumns(List<Token> tokens, IReadOnlySet<string> longTextColumns)
+        {
+            static MockSqlException Rejected() => new("Invalid or unsupported search.");
+            bool IsLongText(int i) => tokens[i].IsIdentifier && longTextColumns.Contains(tokens[i].Name);
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!IsLongText(i)) continue;
+                //別名.列 の先頭
+                var dot = PreviousNonSpace(tokens, i - 1);
+                var start = 0 <= dot && tokens[dot].IsSymbol(".") ? PreviousNonSpace(tokens, dot - 1) : i;
+                var previous = PreviousNonSpace(tokens, start - 1);
+                var next = NextNonSpace(tokens, i + 1);
+                if (0 <= previous && tokens[previous].Kind == Kind.Symbol && _comparisonSymbols.Contains(tokens[previous].Raw)) throw Rejected();
+                if (0 <= next && tokens[next].Kind == Kind.Symbol && _comparisonSymbols.Contains(tokens[next].Raw)) throw Rejected();
+                if (0 <= next && tokens[next].IsWord("in")) throw Rejected();
+                if (0 <= next && tokens[next].IsWord("not") && NextNonSpace(tokens, next + 1) is var after and >= 0 && tokens[after].IsWord("in")) throw Rejected();
+                //集計の関数の引数 (min(列)・count(distinct 列) など)
+                if (0 <= previous && tokens[previous].IsWord("distinct")) throw Rejected();
+                if (0 <= previous && tokens[previous].IsSymbol("(") && PreviousNonSpace(tokens, previous - 1) is var function and >= 0 && tokens[function].Kind == Kind.Word && _aggregateFunctions.Contains(tokens[function].Raw)) throw Rejected();
+            }
+            //group by の式
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].IsWord("group")) continue;
+                var by = NextNonSpace(tokens, i + 1);
+                if (by < 0 || !tokens[by].IsWord("by")) continue;
+                for (int k = by + 1, depth = 0; k < tokens.Count; k++)
+                {
+                    if (tokens[k].IsSymbol("(")) depth++;
+                    else if (tokens[k].IsSymbol(")") && --depth < 0) break;
+                    else if (depth == 0 && (tokens[k].IsWord("having") || tokens[k].IsWord("order"))) break;
+                    else if (IsLongText(k)) throw Rejected();
+                }
+            }
+        }
 
         //index を囲むいちばん内側の開き括弧 (無ければ -1)
         static int EnclosingOpen(List<Token> tokens, int index)
@@ -223,7 +263,8 @@ namespace NetSuite.Mock
         /// SuiteQL を確かめて SQLite の SQL にする。? は順に @p0, @p1 ... になる。
         /// </summary>
         /// <param name="suiteQlTable">SuiteQL の表名 → それを読む SQLite のビュー (日時を連携用のユーザーの時刻帯で見せる)。読めない表なら null。</param>
-        internal static string Prepare(string query, int parameterCount, Func<string, string?> suiteQlTable)
+        /// <param name="longTextColumns">長い文字の項目の列名。</param>
+        internal static string Prepare(string query, int parameterCount, Func<string, string?> suiteQlTable, IReadOnlySet<string>? longTextColumns = null)
         {
             var tokens = Tokenize(query);
             var first = NextNonSpace(tokens, 0);
@@ -232,6 +273,7 @@ namespace NetSuite.Mock
             //SuiteQL は NUMTODSINTERVAL を受け付けない (実物で 400。日時には日数の数を足す)
             if (tokens.Any(e => e.IsWord("numtodsinterval"))) throw new MockSqlException("NUMTODSINTERVAL is not supported.");
             CheckExtractUtcComparisons(tokens);
+            if (longTextColumns is { Count: > 0 }) CheckLongTextColumns(tokens, longTextColumns);
             //SuiteQL は派生表 (括弧の中の select) の order by を受け付けない (実物で 400。分析関数の OVER (ORDER BY ...) は受け付ける)
             for (var i = 0; i < tokens.Count; i++)
             {

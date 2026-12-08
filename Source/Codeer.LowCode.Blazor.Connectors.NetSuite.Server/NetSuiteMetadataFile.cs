@@ -34,6 +34,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             /// <summary>読み取り専用 (メタデータの readOnly)。false なら書かない。</summary>
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
             public bool ReadOnly { get; set; }
+            /// <summary>SuiteQL に同じ名前の列が無い (レコードの表では REST で読む列にし、明細の表では列にしない)。false なら書かない。</summary>
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+            public bool NotInSuiteQl { get; set; }
+            /// <summary>長い文字の項目 (SuiteQL が = などの比較・集計を受け付けない)。false なら書かない。</summary>
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+            public bool LongText { get; set; }
             /// <summary>固定の選択肢 (メタデータの enum)。無ければ null (書かない)。</summary>
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             public List<ChoiceData>? Choices { get; set; }
@@ -96,12 +102,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         /// <summary>
         /// アカウントの全部のレコード種別の定義を NetSuite から読み直して、プロジェクトのサーバー専用ファイルに保存する (次のデプロイでデザインと一緒に配られる)。
-        /// レコード種別の数だけ要求を送るので時間がかかる。読めなければファイルを変えない。書き終えてから置き換える (途中で失敗しても前のファイルが残る)。
+        /// 定義を読んだ後、全部の項目を SuiteQL で確かめて印 (SuiteQL に列が無い・長い文字) を付ける。レコード種別と項目の数だけ要求を送るので時間がかかる。読めなければファイルを変えない。書き終えてから置き換える (途中で失敗しても前のファイルが残る)。
         /// 同じファイルの更新は直列にする (プロセスの中だけ)。
         /// </summary>
         /// <param name="connection">NetSuite への接続。</param>
         /// <param name="projectDirectory">デザインのプロジェクトのフォルダ。</param>
-        /// <param name="progress">進み具合を知らせる先 (レコード種別を 1 つ読み終えるたび)。</param>
+        /// <param name="progress">進み具合を知らせる先 (レコード種別を 1 つ読み終えるたび。項目を確かめる間は <see cref="NetSuiteMetadataProgress.IsCheckingFields"/> が true で、列のまとまりを 1 つ確かめ終えるたび)。</param>
         /// <param name="cancellationToken">中止の合図。中止すると OperationCanceledException になり、ファイルは変えない。</param>
         public static async Task UpdateAsync(NetSuiteConnection connection, string projectDirectory, IProgress<NetSuiteMetadataProgress>? progress = null, CancellationToken cancellationToken = default)
         {
@@ -146,6 +152,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             Kind = field.Kind,
             Required = !field.IsNullable,
             ReadOnly = field.IsReadOnly,
+            NotInSuiteQl = !field.IsInSuiteQl,
+            LongText = field.IsLongText,
             Choices = field.Choices?.Select(e => new ChoiceData { Value = e }).ToList(),
             Fields = field.Kind == NetSuiteFieldKind.Sublist ? field.SublistFields.Select(ToFieldData).ToList() : null,
         };
@@ -160,6 +168,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 Kind = field.Kind,
                 IsNullable = !field.Required,
                 IsReadOnly = field.ReadOnly,
+                IsInSuiteQl = !field.NotInSuiteQl,
+                IsLongText = field.LongText,
                 Choices = choices is { Count: > 0 } ? choices : null,
                 SublistFields = field.Fields?.Where(e => !string.IsNullOrEmpty(e?.Name)).Select(FromFieldData).ToList() ?? new(),
             };

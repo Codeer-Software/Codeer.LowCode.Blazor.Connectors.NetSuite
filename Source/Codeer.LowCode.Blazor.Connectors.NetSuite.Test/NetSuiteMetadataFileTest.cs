@@ -152,13 +152,20 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var first = progress.Items[0];
             Assert.That((first.DataSourceName, first.Completed, first.RecordType), Is.EqualTo((TestConnections.DataSourceName, 0, (string?)null)));
             Assert.That(first.Total, Is.GreaterThan(1));
-            var rest = progress.Items.Skip(1).ToList();
+            Assert.That(first.IsCheckingFields, Is.False);
+            var rest = progress.Items.Skip(1).Where(e => !e.IsCheckingFields).ToList();
             //取り込まなかったレコード種別も含めて、全部を 1 回ずつ
             Assert.That(rest, Has.Count.EqualTo(first.Total));
             Assert.That(rest.Select(e => e.Total), Is.All.EqualTo(first.Total));
             Assert.That(rest.Select(e => e.Completed).OrderBy(e => e), Is.EqualTo(Enumerable.Range(1, first.Total)));
             Assert.That(rest.Select(e => e.RecordType), Is.Unique.And.None.Null);
             Assert.That(rest.Select(e => e.RecordType!.ToLowerInvariant()), Is.SupersetOf(new[] { "customer", "salesorder" }));
+
+            //レコード種別を読み終えた後に、項目を SuiteQL で確かめる間の知らせ (最初に数・まとまりを 1 つ確かめ終えるたび)
+            var checking = progress.Items.SkipWhile(e => !e.IsCheckingFields).ToList();
+            Assert.That(checking, Is.Not.Empty.And.All.Matches<NetSuiteMetadataProgress>(e => e.IsCheckingFields && e.RecordType == null));
+            Assert.That((checking[0].Completed, checking[0].Total), Is.EqualTo((0, checking.Count - 1)));
+            Assert.That(checking.Skip(1).Select(e => e.Completed).OrderBy(e => e), Is.EqualTo(Enumerable.Range(1, checking.Count - 1)));
         }
 
         [Test]

@@ -823,7 +823,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(records.Select(e => e.Name), Is.EqualTo(new[] { "customer", "employee", "salesorder", "subsidiary" }));
             Assert.That(_fake.Requests.Count(e => e.IsMetadataCatalog), Is.EqualTo(1));
             //取引 (対応表にある salesorder) は SuiteQL で確かめない。名前に使えない文字の入ったものは要求を送らない
-            var probes = _fake.Requests.Where(e => e.IsSuiteQl).ToList();
+            //(定義を読んだ後の、項目を SuiteQL で確かめる問い合わせは別のテスト)
+            var probes = _fake.Requests.Where(e => e.IsSuiteQl && e.Json!["q"]!.GetValue<string>().StartsWith("select id from ")).ToList();
             Assert.That(probes.Select(e => e.Json!["q"]!.GetValue<string>()).OrderBy(e => e, StringComparer.Ordinal),
                 Is.EqualTo(new[] { "select id from customer", "select id from customrecord_gone", "select id from employee", "select id from subsidiary", "select id from vendor" }));
             Assert.That(probes.All(e => e.Query("limit") == "1" && e.Query("offset") == "0"), Is.True);

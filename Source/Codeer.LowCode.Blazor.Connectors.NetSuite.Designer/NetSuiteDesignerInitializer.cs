@@ -5,7 +5,10 @@ using Codeer.LowCode.Blazor.DesignLogic.Check;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
+using Codeer.LowCode.Blazor.Repository;
+using Codeer.LowCode.Blazor.Repository.Design;
 using System.Globalization;
+using System.Reflection;
 
 namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
 {
@@ -46,6 +49,69 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Designer
             designerEnvironment.AddMainMenu(() => UpdateMetadata(designerEnvironment), "Tools",
                 IsJapanese ? "NetSuite のメタ情報を更新" : "Update NetSuite Metadata");
             designerEnvironment.AddCustomDesignCheckHandler(() => CheckMetadata(designerEnvironment));
+            designerEnvironment.AddCustomDesignCheckHandler(() => CheckRestColumnsInList(designerEnvironment));
+        }
+
+        //デザインチェックの指摘の番号 (発行クラスごとに固定。一度公開したら変えない・欠番は再利用しない)
+        const int CodeRestColumnInList = 1;
+
+        //一覧のレイアウトが読むフィールドに REST で読む列 (SuiteQL に列が無い項目) があると、行ごとに NetSuite を 1 回呼ぶ。
+        //動くが遅くなるので知らせる (分かったうえで置くなら、その一覧のレイアウトで抑止できる)
+        static List<DesignCheckInfo> CheckRestColumnsInList(DesignerEnvironment environment)
+        {
+            var result = new List<DesignCheckInfo>();
+            if (string.IsNullOrEmpty(GetProjectDirectory())) return result;
+            var modules = environment.GetDesignData().Modules.ToList();
+            foreach (var dataSource in environment.GetDesignerSettings().DataSources)
+            {
+                if (ReadSettings(dataSource, out _) == null) continue;
+                //手で直したファイルで同じ名前の表が 2 つあれば先のもの (メタ情報の読み方と同じ)
+                var restColumns = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var table in environment.GetDbInfo(dataSource.Name))
+                {
+                    restColumns.TryAdd(table.Name, table.Columns.Where(c => c.RawDbTypeName?.StartsWith(NetSuiteConnector.RestColumnTypePrefix, StringComparison.Ordinal) == true)
+                        .Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+                }
+                foreach (var module in modules.Where(e => e.DataSourceName == dataSource.Name))
+                {
+                    if (string.IsNullOrEmpty(module.DbTable) || !restColumns.TryGetValue(module.DbTable, out var columns) || columns.Count == 0) continue;
+                    var restFields = module.Fields.Where(field => GetDbColumns(field).Any(columns.Contains)).Select(field => field.Name).ToHashSet();
+                    if (restFields.Count == 0) continue;
+                    foreach (var (name, layout) in module.ListLayouts)
+                    {
+                        var hits = GetReadFields(module, layout).Where(restFields.Contains).Distinct().OrderBy(e => e, StringComparer.Ordinal).ToList();
+                        if (hits.Count == 0) continue;
+                        result.Add(new LayoutDesignCheckInfo
+                        {
+                            Location = new() { Module = module.Name, LayoutType = ModuleLayoutType.List, Layout = name },
+                            Code = DesignCheckCode.Create(typeof(NetSuiteDesignerInitializer), CodeRestColumnInList),
+                            Message = IsJapanese
+                                ? $"一覧のレイアウトに、NetSuite が REST でしか返さない項目のフィールド ({string.Join(", ", hits)}) があります。一覧の行ごとに NetSuite を 1 回呼ぶので、件数が多いと遅くなります。詳細のレイアウトだけに置くか、承知のうえで置くならこの指摘を抑止してください。"
+                                : $"The list layout has field(s) that NetSuite returns only through REST ({string.Join(", ", hits)}). NetSuite is called once for each row of the list, so a long list becomes slow. Place them only on a detail layout, or suppress this message if this is intended.",
+                        });
+                    }
+                }
+            }
+            return result;
+        }
+
+        //フィールドが保存する列の名前 ([DbColumn] の付いたプロパティの値)
+        static IEnumerable<string> GetDbColumns(FieldDesignBase field)
+            => field.GetType().GetProperties().Where(e => e.GetCustomAttribute<DbColumnAttribute>() != null && e.PropertyType == typeof(string))
+                .Select(e => e.GetValue(field) as string).Where(e => !string.IsNullOrEmpty(e))!;
+
+        //一覧のレイアウトが読むフィールド (本体が一覧の読み出しで選ぶ列と同じ: セルのフィールド・データだけのフィールド・セルに出す詳細のレイアウトのフィールド)
+        static IEnumerable<string> GetReadFields(ModuleDesign module, ListLayoutDesign layout)
+        {
+            var cells = layout.Elements.SelectMany(e => e).ToList();
+            foreach (var cell in cells) if (!string.IsNullOrEmpty(cell.FieldName)) yield return cell.FieldName;
+            foreach (var field in layout.DataOnlyFields) yield return field;
+            foreach (var cell in cells)
+            {
+                if (string.IsNullOrEmpty(cell.DetailLayoutName) || !module.DetailLayouts.TryGetValue(cell.DetailLayoutName, out var detail)) continue;
+                foreach (var field in detail.Layout.GetDescendantLayouts<FieldLayoutDesign>()) yield return field.FieldName;
+                foreach (var field in detail.DataOnlyFields) yield return field;
+            }
         }
 
         //メタ情報が無い (表が 1 つも読めない) NetSuite のデータソースを使うモジュールがあれば、直し方を伝える
