@@ -19,6 +19,13 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// <summary>アカウント固有の SuiteTalk の URL (データソースの ServiceUrl と同じ。https://&lt;アカウント ID&gt;.suitetalk.api.netsuite.com)。</summary>
         public string ServiceUrl { get; set; } = string.Empty;
 
+        /// <summary>
+        /// NetSuite のアカウントでログインした人は、その人の NetSuite のロールの権限で読み書きする (<see cref="NetSuiteUserAccess"/>)。既定は false (データソースの接続 = 連携用のロールで読み書きする)。
+        /// true にすると、ログインのときに REST Web Services の利用 (scope rest_webservices) も求める。インテグレーションレコードの Scope に REST Web Services を足し、
+        /// ログインする人のロールに REST Web Services と Log in using OAuth 2.0 Access Tokens の権限を付けておく。
+        /// </summary>
+        public bool UseUserAccess { get; set; }
+
         public bool IsConfigured => !string.IsNullOrWhiteSpace(ClientId);
     }
 
@@ -33,7 +40,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         public NetSuiteLoginProvider(NetSuiteLoginSettings settings, string name = DefaultName)
             : base(name, string.IsNullOrWhiteSpace(settings.DisplayName) ? DefaultName : settings.DisplayName,
-                  settings.ClientId, settings.ClientSecret, settings.ServiceUrl.TrimEnd('/'), ["openid", "email"], string.Empty, []) { }
+                  settings.ClientId, settings.ClientSecret, settings.ServiceUrl.TrimEnd('/'),
+                  settings.UseUserAccess ? ["openid", "email", NetSuiteUserAccess.RestScope] : ["openid", "email"], string.Empty, []) { }
 
         public override ExternalLoginIdentity? CreateIdentity(ClaimsPrincipal principal, out string error)
         {

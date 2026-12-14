@@ -35,6 +35,8 @@ namespace NetSuite.Mock
             public string CodeChallenge { get; init; } = string.Empty;
             public string? Nonce { get; init; }
             public bool Email { get; init; }
+            /// <summary>scope に rest_webservices があった (アクセストークンで REST を呼べる・リフレッシュトークンを返す)。</summary>
+            public bool Rest { get; init; }
             public long EmployeeId { get; init; }
             public string? EmployeeEmail { get; init; }
             public DateTime ExpiresAt { get; init; }
@@ -56,7 +58,7 @@ namespace NetSuite.Mock
                 WriteArray(w, "grant_types_supported", "authorization_code", "client_credentials");
                 WriteArray(w, "subject_types_supported", "public");
                 WriteArray(w, "id_token_signing_alg_values_supported", "PS256");
-                WriteArray(w, "scopes_supported", "openid", "email");
+                WriteArray(w, "scopes_supported", "openid", "email", "rest_webservices");
                 WriteArray(w, "claims_supported", "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "at_hash", "email", "email_verified");
                 WriteArray(w, "code_challenge_methods_supported", "S256");
                 WriteArray(w, "token_endpoint_auth_methods_supported", "client_secret_basic", "client_secret_post");
@@ -137,7 +139,7 @@ namespace NetSuite.Mock
             if (Get("response_type") != "code") return Redirect(redirectUri, responseMode, ("error", "unsupported_response_type"), ("state", state));
             var scopes = Get("scope").Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (!scopes.Contains("openid")) return Redirect(redirectUri, responseMode, ("error", "invalid_scope"), ("error_description", "The scope must contain openid."), ("state", state));
-            var unknown = scopes.FirstOrDefault(e => e != "openid" && e != "email");
+            var unknown = scopes.FirstOrDefault(e => e != "openid" && e != "email" && e != "rest_webservices");
             if (unknown != null) return Redirect(redirectUri, responseMode, ("error", "invalid_scope"), ("error_description", $"Unknown scope '{unknown}'."), ("state", state));
             if (string.IsNullOrEmpty(Get("code_challenge")) || Get("code_challenge_method") != "S256")
                 return Redirect(redirectUri, responseMode, ("error", "invalid_request"), ("error_description", "PKCE (code_challenge with code_challenge_method=S256) is required."), ("state", state));
@@ -160,6 +162,7 @@ namespace NetSuite.Mock
                     CodeChallenge = Get("code_challenge"),
                     Nonce = values.TryGetValue("nonce", out var nonce) && nonce.Length != 0 ? nonce : null,
                     Email = scopes.Contains("email"),
+                    Rest = scopes.Contains("rest_webservices"),
                     EmployeeId = employee.Id,
                     EmployeeEmail = employee.Email,
                     ExpiresAt = UtcNow() + AuthorizationCodeLifetime,
@@ -270,16 +273,90 @@ namespace NetSuite.Mock
             var accessToken = Base64Url(RandomNumberGenerator.GetBytes(32));
             var idToken = CreateIdToken(issuer, clientId, code, accessToken);
             var seconds = ((long)TokenLifetime.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+            //scope に rest_webservices があれば、アクセストークンでその従業員として REST を呼べる。リフレッシュトークンも返す
+            string? refreshToken = null;
+            if (code.Rest)
+            {
+                refreshToken = Base64Url(RandomNumberGenerator.GetBytes(32));
+                lock (_lock)
+                {
+                    _tokens[accessToken] = UtcNow() + TokenLifetime;
+                    _tokenEmployees[accessToken] = code.EmployeeId;
+                    _refreshTokens[refreshToken] = (clientId, code.EmployeeId, UtcNow() + RefreshTokenLifetime);
+                }
+            }
             return Json(200, w =>
             {
                 w.WriteStartObject();
                 w.WriteString("access_token", accessToken);
+                if (refreshToken != null) w.WriteString("refresh_token", refreshToken);
                 w.WriteString("expires_in", seconds);
                 w.WriteString("token_type", "Bearer");
                 w.WriteString("id_token", idToken);
                 w.WriteEndObject();
             });
         }
+
+        /// <summary>リフレッシュトークンの有効期間 (実物の通常のクライアントと同じ 7 日)。</summary>
+        public static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(7);
+
+        //アクセストークン → その従業員 (ログインした人のトークンだけ。M2M のトークンは入らない)
+        readonly Dictionary<string, long> _tokenEmployees = new(StringComparer.Ordinal);
+        readonly Dictionary<string, (string ClientId, long EmployeeId, DateTime ExpiresAt)> _refreshTokens = new(StringComparer.Ordinal);
+        readonly List<long?> _requestEmployees = new();
+
+        /// <summary>
+        /// 認証を通った REST の要求が、誰のトークンで来たか (来た順)。ログインした人のトークンならその従業員の internal ID、M2M (連携用) のトークンなら null。
+        /// </summary>
+        public List<long?> RequestEmployees
+        {
+            get { lock (_lock) return _requestEmployees.ToList(); }
+        }
+
+        /// <summary>ログインした人のリフレッシュトークンを全部無効にする (期限切れ・取り消しの確かめ用)。</summary>
+        public void RevokeRefreshTokens()
+        {
+            lock (_lock) _refreshTokens.Clear();
+        }
+
+        /// <summary>リフレッシュトークンでアクセストークンを取り直す (同じリフレッシュトークンを期限まで何度でも使える)。</summary>
+        MockResponse IssueRefreshedToken(IReadOnlyDictionary<string, string> form, string? authorization)
+        {
+            const string basic = "Basic ";
+            var clientId = form.TryGetValue("client_id", out var id) ? id : string.Empty;
+            if (authorization != null && authorization.StartsWith(basic, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var pair = Encoding.UTF8.GetString(Convert.FromBase64String(authorization[basic.Length..].Trim()));
+                    if (0 <= pair.IndexOf(':')) clientId = Uri.UnescapeDataString(pair[..pair.IndexOf(':')]);
+                }
+                catch (FormatException) { }
+            }
+            if (string.IsNullOrEmpty(clientId)) return TokenError("invalid_client", "The client ID and the client secret are required.", 401);
+            var accessToken = Base64Url(RandomNumberGenerator.GetBytes(32));
+            lock (_lock)
+            {
+                if (!form.TryGetValue("refresh_token", out var refreshToken) || !_refreshTokens.TryGetValue(refreshToken, out var issued) ||
+                    issued.ClientId != clientId || issued.ExpiresAt <= UtcNow())
+                    return TokenError("invalid_grant", "The refresh token is invalid or has expired.");
+                _tokens[accessToken] = UtcNow() + TokenLifetime;
+                _tokenEmployees[accessToken] = issued.EmployeeId;
+                RefreshedTokenCount++;
+            }
+            var seconds = ((long)TokenLifetime.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+            return Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("access_token", accessToken);
+                w.WriteString("expires_in", seconds);
+                w.WriteString("token_type", "Bearer");
+                w.WriteEndObject();
+            });
+        }
+
+        /// <summary>リフレッシュトークンでアクセストークンを取り直した回数。</summary>
+        public int RefreshedTokenCount { get; private set; }
 
         //ID トークン (PS256)。at_hash = アクセストークンの SHA-256 の前半 16 バイト (OIDC Core 3.3.2.11)
         string CreateIdToken(string issuer, string clientId, AuthorizationCode code, string accessToken)

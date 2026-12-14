@@ -99,6 +99,16 @@ DB のテーブルからモジュールを作るのと同じ手順 (テーブル
 - モジュールは `CanCreate` / `CanUpdate` / `CanDelete` を false にする。このテーブルには書けない (書くとエラー)。明細を変える画面は親の取引の明細の一覧で作る
 - 検索・並び・ページング・集計・LinkField 越しの親や品目の項目での検索は、ほかのテーブルと同じに使える
 
+### SuiteQL だけで読む表 (読み取り専用)
+
+テーブルの定義に、利用者が `ServerFiles/netsuite.<データソース名>.tables.json` に書いた表 (REST のレコードが無く SuiteQL でしか読めない表) が出てくることがある。メタ情報の更新では入らない。
+
+- Id フィールドの `DbColumn` は、そのファイルの表の `Key` の列にする (`id` とは限らない。省かれていれば `id`)
+- モジュールは `CanCreate` / `CanUpdate` / `CanDelete` を false にする (書くとエラー)
+- 検索・並び・ページング・集計・LinkField は、ほかのテーブルと同じに使える
+- このファイルに表を足すときの形: `{"Tables":[{"Name":"表","Key":"行を指す列","Fields":[{"Name":"列","Kind":"String|Boolean|Integer|Number|Date|DateTime|Reference"}]}]}`。
+  LinkField で結ぶ 2 つの列は文字どうしにする (指される側の `Key` の列は `String`、指す側は `Reference`)。列と種類を推測で書かない (利用者に確かめる)
+
 ### 取引の添付ファイル
 
 「受注に付いたファイルを見たい・足したい」と言われたらこれ。取引のテーブル (`salesorder` など) には列 `files` があり、

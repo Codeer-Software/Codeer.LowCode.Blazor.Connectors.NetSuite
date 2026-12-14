@@ -1,4 +1,5 @@
 using Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest.Harness;
+using Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest.PageObject;
 using OpenQA.Selenium;
 using OpenQA.Selenium.Chrome;
 using System.Security.Cryptography;
@@ -151,6 +152,45 @@ public class NetSuiteLoginTest
         finally
         {
             //失敗したときの出力は TearDown で書く (ここで止めるとプロセスの出力は残る)
+            if (_failedServer != null) TestContext.Out.WriteLine(app.Log);
+            _failedServer = null;
+        }
+    }
+
+    [Test]
+    public async Task ログインした人の権限で読む設定では_NetSuiteでログインした人の要求はその人のトークンで届く()
+    {
+        var settings = OidcSettings(_mock);
+        settings["NetSuiteLogin__UseUserAccess"] = "true";
+        using var app = await AppServer.StartAsync(_mock, settings: settings);
+        _failedServer = app;
+        try
+        {
+            LoginWithNetSuite(app, RegisteredEmployee);
+            WaitCurrentUserName(app).Is("ログイン中: 佐藤 一郎");
+            var start = _mock.Mock.RequestEmployees.Count;
+            _driver.Url = app.BaseUrl + "/Main/Customer";
+            var page = _driver.AttachCustomerListPage();
+            _driver.WaitUntil(() => page.List.Items.Count == 20);
+            //一覧の読み出しは、ログインした従業員 (1) のトークンで届く
+            var requests = _mock.Mock.RequestEmployees.Skip(start).ToList();
+            requests.Count.IsNot(0);
+            requests.All(e => e == 1).Is(true);
+
+            //パスワードでログインした人の要求は、データソースの接続 (連携用) のトークンで届く
+            OpenLoginPage(app).Login("admin", "admin");
+            WaitCurrentUserName(app).Is("ログイン中: 管理者");
+            start = _mock.Mock.RequestEmployees.Count;
+            _driver.Url = app.BaseUrl + "/Main/Customer";
+            page = _driver.AttachCustomerListPage();
+            _driver.WaitUntil(() => page.List.Items.Count == 20);
+            requests = _mock.Mock.RequestEmployees.Skip(start).ToList();
+            requests.Count.IsNot(0);
+            requests.All(e => e == null).Is(true);
+            _failedServer = null;
+        }
+        finally
+        {
             if (_failedServer != null) TestContext.Out.WriteLine(app.Log);
             _failedServer = null;
         }

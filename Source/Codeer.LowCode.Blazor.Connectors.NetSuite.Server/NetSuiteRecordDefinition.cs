@@ -82,8 +82,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         public bool IsLineTable => LineParent != null;
 
-        /// <summary>行を一意に指す列 (レコードは id、明細の表は uniquekey)。ページングの並びの最後に足す。</summary>
-        public string KeyColumn => IsLineTable ? LineKeyColumn : "id";
+        /// <summary>
+        /// SuiteQL だけで読む表 (REST のレコードが無く、メタ情報の更新では取り込めない表。定義は利用者が表の定義のファイルに書く) なら、行を一意に指す列。それ以外は null。
+        /// 読み取り専用で、SuiteQL の同じ名前の表をそのまま読む (列の名前も同じ)。
+        /// </summary>
+        public string? QueryKey { get; init; }
+
+        public bool IsQueryTable => QueryKey != null;
+
+        /// <summary>行を一意に指す列 (レコードは id、明細の表は uniquekey、SuiteQL だけで読む表は定義に書かれた列)。ページングの並びの最後に足す。</summary>
+        public string KeyColumn => IsLineTable ? LineKeyColumn : QueryKey ?? "id";
 
         internal const string LineKeyColumn = "uniquekey";
 
@@ -96,7 +104,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         internal string GetSqlTable(string column)
         {
             if (IsLineTable) return "transactionline";
-            if (SuiteQl.GetTransactionType(Name) == null) return Name;
+            if (IsQueryTable || SuiteQl.GetTransactionType(Name) == null) return Name;
             return SuiteQl.GetMainLineColumns(Name)?.Contains(column) == true ? "transactionline" : "transaction";
         }
 
@@ -105,7 +113,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// メタ情報の更新で項目を確かめるときも、読み出しの文を作るときも、表と列はこの 2 つで決める。
         /// </summary>
         internal string GetSqlColumn(string column)
-            => IsLineTable ? column : SuiteQl.GetHeaderColumnName(Name, column) ?? column;
+            => IsLineTable || IsQueryTable ? column : SuiteQl.GetHeaderColumnName(Name, column) ?? column;
 
         /// <summary>添付ファイルの仮想の列の名前。</summary>
         internal const string AttachmentsColumn = "files";
@@ -116,7 +124,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// </summary>
         internal void AddAttachmentsField()
         {
-            if (IsLineTable || SuiteQl.GetTransactionType(Name) == null || FindByColumn(AttachmentsColumn) != null) return;
+            if (IsLineTable || IsQueryTable || SuiteQl.GetTransactionType(Name) == null || FindByColumn(AttachmentsColumn) != null) return;
             Fields.Add(new NetSuiteFieldDefinition { RestName = AttachmentsColumn, Column = AttachmentsColumn, Kind = NetSuiteFieldKind.Attachments });
         }
 

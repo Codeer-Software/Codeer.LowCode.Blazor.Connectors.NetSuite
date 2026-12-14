@@ -32,6 +32,7 @@ Source/
 │   ├── NetSuiteSublistJson.cs         # 明細の列の値 (行の JSON 配列) と REST の明細の本文の変換・更新の差分
 │   ├── NetSuiteAttachments.cs         # 添付の列 (files) の値の解釈 (足す base64 / 外す deleted)・読んだファイルの JSON・ダウンロードの入口 (GetAttachmentAsync)
 │   ├── NetSuiteAttachmentFile.cs      # ダウンロードの結果 (GetAttachmentAsync が返す)
+│   ├── NetSuiteUserAccess.cs          # ログインした人のトークンで読み書きする (NetSuiteLogin の UseUserAccess。Cookie のトークン + リフレッシュ。接続は NetSuiteConnection.ForUser)。ログインしていない経路は M2M のまま
 │   ├── NetSuiteLoginProvider.cs       # アプリのログインを NetSuite のアカウントで (Extras の外部ログインの口 IExternalLoginProvider の NetSuite 版)。本人 = sub の従業員の internal ID
 │   └── NetSuiteException.cs
 ├── Codeer.LowCode.Blazor.Connectors.NetSuite/   # 画面用 (Razor クラスライブラリ・net8)。取引の添付ファイルのフィールド (Kintone の添付と同じ作り)
@@ -264,6 +265,22 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 - 長生きのオブジェクト (トークン・同時実行の枠を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`NetSuiteConnector` (と渡す `DbAccessor`) は要求ごとに作ってよい
 - 定義は持たない。実行時の定義はメタ情報のファイル (下記) から読み、NetSuite に取りに行くのはメタ情報の更新 (`FetchRecordDefinitionsAsync`) のときだけ
 
+### ログインした人の権限で読み書きする (NetSuiteUserAccess・2026-12-14)
+
+`NetSuiteLogin.UseUserAccess` (既定 false) が true のときだけ働く。オフなら何も変わらない (ログインの scope も `openid email` のまま)。
+
+- ログインの scope に `rest_webservices` を足す (`NetSuiteLoginProvider`)。Extras の外部ログインは `SaveTokens = true` なので、アクセストークン・リフレッシュトークンはアプリの Cookie の認証プロパティに入る。Extras・本体は変えていない
+- `NetSuiteUserAccess.Apply(接続, IHttpContextAccessor)` が `NetSuiteConnection.ForUser` で接続の写しを作る (HTTP の接続・同時実行の枠・M2M のトークンは元と共有。列の有無の控えは共有しない)。誰のトークンで送るかは送るたびに要求を見て決める
+- 利用者のトークンを使うのは「その要求の利用者が決まっていて (`HttpContext.User` が認証済み)・`idp` のクレームがこのプロバイダーの名前・Cookie にアクセストークンがある」ときだけ。それ以外は M2M。
+  認証の処理の途中 (Cookie の照合 `OnValidatePrincipal`・外部ログインのユーザーの解決) は利用者がまだ決まっていないので M2M になる (ここで Cookie を読みに行くと認証が再入する)
+- 取り直し: 期限の 2 分前、または 401 で断られたら、リフレッシュトークンで取り直す (同じログインの並んだ要求は 1 回だけ)。取り直したトークンはメモリに持つ (Cookie は書き換えない。鍵はリフレッシュトークンのハッシュ・8 日で捨てる)。
+  サーバーを再起動すると控えは消えるが、Cookie のリフレッシュトークンで取り直すので続けて使える
+- 取り直せない (リフレッシュトークンの期限切れ・取り消し) ときは `NetSuiteErrorKind.Authentication` の例外 (ログインし直しを求める文言)。**M2M には落とさない** (その人の権限で読む設定なのに、連携用のロールで読んだ内容を返すことになる)
+- ログインの設定とデータソースの `ServiceUrl` のホストとポートが同じときだけ (別のアカウントのデータソースへ利用者のトークンを送らない)
+- モック: scope に `rest_webservices` のあるログインのアクセストークンで REST を呼べ、リフレッシュトークンを返す (`grant_type=refresh_token`)。誰のトークンで届いたかは `MockNetSuite.RequestEmployees`。モックは権限の違いは再現しない (誰のトークンでも同じデータ)
+- テスト: `MockUserAccessTest` (トークンの選び方・取り直し・設定)・`NetSuiteLoginTest` の最後の 1 件 (実際の ASP.NET Core のログインから一覧の読み出しまで)
+- **実物では未検証** (検証計画 `Docs/06` の T-M01)。先方の検証用の環境に認可コード方式のインテグレーションレコードが無い。確かめること: 利用者のトークンで SuiteQL と Record の両方が通るか・ロールによる見え方の違い・リフレッシュの応答の形 (新しいリフレッシュトークンを返すか)・リフレッシュトークンが切れたときの応答 (400 / 401 のどちらかとして扱っている)・メタ情報に在る項目がその人のロールで見えないときの応答
+
 ### メタ情報のファイル (NetSuiteMetadataFile)
 
 - `netsuite.<データソース名>.metadata.json` (名前は文字 (日本語なども含む)・数字と `_` `-` `.` 以外を `_` に。OS に依らない)。デザインのプロジェクトのサーバー専用ファイル (core の `WriteProjectServerFile` / `ReadProjectServerFile`)。
@@ -287,6 +304,12 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
     一覧のレイアウトごとに 1 件「行ごとに NetSuite を 1 回呼ぶので遅くなる」と指摘する (コード `NetSuiteDesignerInitializer:1`。その一覧のレイアウトの `SuppressedDesignChecks` で抑止できる)。詳細のレイアウトには出さない。
     REST で読む列かは表の定義の `RawDbTypeName` の印で見る (デザイナは `.Server` の internal を見ない)
   - 費用: 確かめた環境 (レコードが数百・項目が数万) で、更新が 2 分台 → 10 分ほど (要求は数百 → 数千)
+- SuiteQL だけで読む表 (`netsuite.<データソース名>.tables.json`。`GetQueryTablesFileName` / `ParseQueryTables`): REST のレコードが無い表は metadata-catalog に出ないので、メタ情報の更新では取り込めない。
+  利用者が同じ置き場に書いたファイル (`{"Tables":[{Name, Key, Fields:[{Name, Kind, Required, LongText}]}]}`。コメント・末尾のカンマ・BOM を許す) を、`Load` がメタ情報のファイルと合わせて 1 つの定義にする (`Create`。同じ名前はメタ情報のレコードを採る・一覧の最後に並ぶ)。
+  定義は `NetSuiteRecordDefinition.QueryKey` (行を指す列。省くと id) を持ち (`IsQueryTable`)、SuiteQL の同じ名前の表をそのまま読む (`GetSqlTable` / `GetSqlColumn` は名前のまま・添付の列なし・項目は全部 SuiteQL の列)。
+  `KeyColumn` が `QueryKey` を返すので、ページングの並びの最後と、無い列の名指し (`FindUnknownColumnsAsync` の「必ず在る列」) はその列。書き込みは送る前に `NotSupported` (`GetWritable`)。
+  メタ情報の更新はこのファイルを読まない・書かない (項目の確かめもしない)。書き誤り (読めない JSON・名前に使えない文字・`Key` の列が `Fields` に無い・重なり・取引のレコードの名前・明細 / 添付の種類) は、ファイル名と場所を入れた `NetSuiteException`。
+  数の列と文字の列の LinkField は本体が `CompareAsText` にして両辺を CAST で比べるが、実物でこの種の表の結合が 400 になった例がある (2 段の結合)。文書では結ぶ列を文字どうしにそろえるよう案内している。テスト: `MockQueryTableTest`
 - 読み込みの持ち方: 出所 + ファイルごとに解釈した結果を static に 1 つ持つ (変えない値なので並行に読んでよい)。配られたデザインは App.zip の更新日時と大きさが変わったときだけ開き直す (要求ごとに zip を開かない)。
   プロジェクトはファイルの中身を読んで前と同じなら解釈し直さない。アクセサは 1 回の操作の中で同じ中身を使う
 - ファイルが無ければ表は 0 件。ファイルに無い表を求めるとエラー (デザイナ = メタ情報の更新を、Web アプリ = 更新してデザインを配り直すことを案内)
@@ -375,7 +398,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 ## リリース
 
-- パッケージは 3 つで、版は各 csproj の `<Version>` (いま `.Server` / `.Designer` 0.1.2・無印 0.1.0。0.1.2 は 2026-12-08 時点で未公開)。変わったパッケージだけ上げる。`.Designer` は `.Server` と無印を ProjectReference で参照するので、パッケージの依存はその版になる (依存先の版が公開されていること)
+- パッケージは 3 つで、版は各 csproj の `<Version>` (いま `.Server` / `.Designer` 0.1.3・無印 0.1.0。0.1.3 は 2026-12-14 に公開済み)。変わったパッケージだけ上げる。`.Designer` は `.Server` と無印を ProjectReference で参照するので、パッケージの依存はその版になる (依存先の版が公開されていること)
 - `PackageReleaseNotes` は英語で、その版の変更だけに書き換える (前の版の文を残さない)
 - `GeneratePackageOnBuild` なので Release でビルドすると `bin/Release` に nupkg ができる (`.Designer` は VS の MSBuild)。公開は nuget.org へ push する
 - 公開済みの版の番号で作り直さない (nuget.org に同じ版は上げ直せない。直したら次の版)
@@ -407,6 +430,8 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
   → 明細の列を読むときに GET が 400 なら、明細の行を SuiteQL の `transactionline` から読んで REST と同じ形にする (`ReadLinesBySuiteQlAsync`。明細の表にしている明細だけ。値の読み替えは明細の表と同じ・参照の表示名は `BUILTIN.DF`)。
   行の項目のうち `transactionline` に列が無いものは入らない (REST で読める取引より項目が少ない)。無い列は最初の 1 回に調べて接続が覚える (項目が多いと最初の 1 件に数十秒かかる)。
   ロックされた取引の保存は NetSuite が断る (今の明細を REST で読めないので、そのエラーになる)
+  その明細を SuiteQL から読む文 (`ReadLinesBySuiteQlAsync`) は、明細の表の項目の `IsInSuiteQl` (メタ情報の更新で transactionline に確かめた印) が false の項目を始めから外す (2026-12-14。行の項目の定義 `SublistFields` には印が無いので、同じ親・同じ明細の明細の表を引く)。
+  前は印を見ずに全部の項目を並べ、断られてから項目を 1 つずつ調べていた (`ProbeColumnsAsync`。項目が百数十あると、プロセスを起動して最初の 1 回だけ 20 秒台)。調べて覚える経路 (`UnknownLineColumns`) は、印の無い古いメタ情報・更新の後に無くなった列のために残している
 - メタデータに項目の `readOnly` が出ない (読み取り専用の判定は 0 件になる)。顧客では、NetSuite が決める項目 (番号・作成日時・更新日時) を読んだ値のまま更新に入れても保存は通り、値は変わらなかった
 - % の項目 (税率など) は SuiteQL と REST で値が違う (桁の違いと見ているが確かめていない)
 - まだ確かめていないもの: ヘッダの class、発注の場所、仕入請求・仕入先クレジットの部門、明細の表にしていない取引の符号

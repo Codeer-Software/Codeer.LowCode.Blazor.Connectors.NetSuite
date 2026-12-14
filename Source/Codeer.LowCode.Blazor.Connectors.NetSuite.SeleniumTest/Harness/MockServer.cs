@@ -46,8 +46,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest.Harness
         }
 
         /// <summary>Web アプリの NetSuite のデータソースの接続文字列 (鍵はテストがその場で作ったもの)。</summary>
-        public string GetConnectionString(string privateKeyPath)
-            => $"Provider=NetSuite;ServiceUrl={ServiceUrl};ClientId=mock-client;CertificateId=mock-cert;PrivateKeyPath={privateKeyPath}" +
+        /// <param name="https">データソースも https の URL (ログインの設定と同じアカウント) に向ける。https で立てたときだけ。</param>
+        public string GetConnectionString(string privateKeyPath, bool https = false)
+            => $"Provider=NetSuite;ServiceUrl={(https ? OidcAuthority : ServiceUrl)};ClientId=mock-client;CertificateId=mock-cert;PrivateKeyPath={privateKeyPath}" +
             //添付ファイル: mock-data.json のフォルダと保存検索
             ";AttachmentFolderId=100;AttachmentSavedSearchId=customsearch_clb_transaction_files;AttachmentSearchFileColumn=file_internalid;AttachmentSearchFileNameColumn=file_name;AttachmentSearchFileSizeColumn=file_documentsize;AttachmentSearchFileTypeColumn=file_filetype";
 

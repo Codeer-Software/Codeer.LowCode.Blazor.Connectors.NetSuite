@@ -101,6 +101,8 @@ namespace LowCodeApp.Server.Infrastructure
                 NetSuiteErrorKind.Conflict => "NetSuite のデータが読み込んだ後に変わっています。読み込み直してからやり直してください。",
                 NetSuiteErrorKind.InvalidRequest => "NetSuite が保存を受け付けませんでした。入力を確かめてください。" + (string.IsNullOrEmpty(ex.ErrorPath) ? string.Empty : $"(項目: {ex.ErrorPath})"),
                 NetSuiteErrorKind.PermissionDenied => "NetSuite の権限が足りません。",
+                //NetSuite のアカウントでログインした人の権限で読み書きする設定では、その人のログインの期限切れ (7 日)・取り消しもここに来る
+                NetSuiteErrorKind.Authentication => "NetSuite の認証に失敗しました。NetSuite のアカウントでログインしているときは、ログアウトしてログインし直してください。",
                 NetSuiteErrorKind.RateLimited => "NetSuite が混み合っています。時間をおいてやり直してください。",
                 //書き込みへの 503 は、NetSuite が処理を始めていないと言い切れる資料が無い。やり直す前に確かめてもらう
                 NetSuiteErrorKind.ServiceUnavailable => "NetSuite が応答できない状態です。保存の操作だったときは、NetSuite で保存されていないことを確かめてから、時間をおいてやり直してください。",

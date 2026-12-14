@@ -59,10 +59,28 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         string RestUrl => Settings.ServiceUrl + "/services/rest";
 
         /// <summary>明細の行の項目のうち、SuiteQL の transactionline に列が無いと分かったもの (REST で読めない取引の明細を SuiteQL から読むときに調べて覚える)。</summary>
-        internal ConcurrentDictionary<string, bool> UnknownLineColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        internal ConcurrentDictionary<string, bool> UnknownLineColumns { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
         /// <summary><see cref="UnknownLineColumns"/> を調べるのを 1 度に 1 つにする (同じ一覧の行が並んで同じ列を調べない)。調べ終えた明細は <see cref="CheckedLineSublists"/> に入る。</summary>
-        internal SemaphoreSlim UnknownLineColumnsLock { get; } = new(1, 1);
-        internal ConcurrentDictionary<string, bool> CheckedLineSublists { get; } = new(StringComparer.OrdinalIgnoreCase);
+        internal SemaphoreSlim UnknownLineColumnsLock { get; private set; } = new(1, 1);
+        internal ConcurrentDictionary<string, bool> CheckedLineSublists { get; private set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        //ログインした人のトークン (ForUser で作った接続だけ)。null を返したら、この接続の認証 (連携用のロール) で送る
+        Func<Task<NetSuiteUserToken?>>? _getUserToken;
+
+        /// <summary>
+        /// ログインした人のトークンで送る接続 (HTTP の接続・同時実行の枠は元の接続と共有する)。誰のトークンかは送るたびに <paramref name="getUserToken"/> に聞く。
+        /// null が返ったら元の接続と同じ認証 (連携用のロール) で送る。
+        /// 列の有無を覚える控えは共有しない (人によって読める列が違い得るので、ほかの人の読み出しに持ち込まない)。
+        /// </summary>
+        public NetSuiteConnection ForUser(Func<Task<NetSuiteUserToken?>> getUserToken)
+        {
+            var connection = (NetSuiteConnection)MemberwiseClone();
+            connection._getUserToken = getUserToken;
+            connection.UnknownLineColumns = new(StringComparer.OrdinalIgnoreCase);
+            connection.UnknownLineColumnsLock = new(1, 1);
+            connection.CheckedLineSublists = new(StringComparer.OrdinalIgnoreCase);
+            return connection;
+        }
 
         // ---------------------------------------------------------------- レコードの定義 (メタ情報の更新のときだけ読む)
 
@@ -626,9 +644,10 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             try
             {
                 var refreshedToken = false;
+                string? rejectedToken = null;
                 for (var attempt = 1; ; attempt++)
                 {
-                    var token = await GetAccessTokenAsync();
+                    var token = await GetAccessTokenAsync(rejectedToken);
                     HttpResponseMessage response;
                     using (var request = createRequest())
                     {
@@ -675,6 +694,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                         {
                             //トークンが切れた・失効した。取り直して 1 回だけやり直す
                             refreshedToken = true;
+                            rejectedToken = token;
                             InvalidateAccessToken(token);
                             continue;
                         }
@@ -753,8 +773,12 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             if (_accessToken == token) _accessToken = string.Empty;
         }
 
-        async Task<string> GetAccessTokenAsync()
+        /// <param name="rejected">直前に 401 で断られたトークン (ログインした人のトークンの取り直しに使う)。</param>
+        async Task<string> GetAccessTokenAsync(string? rejected = null)
         {
+            //ログインした人のトークンで送る接続。その要求が NetSuite のアカウントでのログインでなければ、下の連携用の認証
+            if (_getUserToken != null && await _getUserToken() is { } userToken) return await userToken.GetAccessTokenAsync(rejected);
+
             var token = _accessToken;
             if (!string.IsNullOrEmpty(token) && UtcNow() < _accessTokenExpiresAt) return token;
 

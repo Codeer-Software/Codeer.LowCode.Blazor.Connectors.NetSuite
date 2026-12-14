@@ -99,7 +99,9 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.SeleniumTest.Harness
             environment["ASPNETCORE_ENVIRONMENT"] = "Development";
             environment["ASPNETCORE_URLS"] = baseUrl;
             environment["ConnectionStrings__Main"] = $"Data Source={dbPath};";
-            environment["ConnectionStrings__NetSuite"] = mock.GetConnectionString(keyPath);
+            //ログインした人の権限で読む設定は、ログインの設定とデータソースが同じアカウント (同じ URL) のときだけ働く
+            var useUserAccess = settings != null && settings.TryGetValue("NetSuiteLogin__UseUserAccess", out var userAccess) && userAccess == "true";
+            environment["ConnectionStrings__NetSuite"] = mock.GetConnectionString(keyPath, useUserAccess);
             environment["DesignFileDirectory"] = designDirectory;
             environment["FontFileDirectory"] = Path.Combine(root, "Font");
             environment["FileSystemStorages__0__Directory"] = Path.Combine(root, "Storages");

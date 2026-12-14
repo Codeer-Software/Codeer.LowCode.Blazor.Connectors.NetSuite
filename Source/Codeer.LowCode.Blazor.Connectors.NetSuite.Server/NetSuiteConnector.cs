@@ -80,7 +80,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             var select = SuiteQlBuilder.Select(query, definitions.Get);
             var items = await ReadAsync(select);
             var rows = items.Select(e => ToRow(select, e)).ToList();
-            if (select.Sublists.Count != 0 || select.RestColumns.Count != 0) await ReadRecordColumnsAsync(select, items, rows);
+            if (select.Sublists.Count != 0 || select.RestColumns.Count != 0) await ReadRecordColumnsAsync(definitions, select, items, rows);
             if (select.Attachments.Count != 0) await ReadAttachmentsAsync(select, items, rows);
             var result = new ConnectorSelectResult { Rows = rows };
             //件数は count の文で数える (SuiteQL の応答の totalResults は実物で確かめていない。Docs/03 の Q-D6)
@@ -152,11 +152,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         static string ProbeSql(string column, string table) => $"select nsc.{column} from {table} nsc";
 
         //その表の必ず在る列だけの問い合わせが通るか (通らなければ、障害などで列の有無を判断できない)
-        async Task<bool> CanReadKeyAsync(string table)
+        async Task<bool> CanReadKeyAsync(string table, string keyColumn = KeyColumn)
         {
             try
             {
-                await _connection.QuerySuiteQlAsync(ProbeSql(KeyColumn, table), new(), 1, 0);
+                await _connection.QuerySuiteQlAsync(ProbeSql(keyColumn, table), new(), 1, 0);
                 return true;
             }
             catch (NetSuiteException e) when (IsQueryRejected(e))
@@ -205,14 +205,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         async Task<NetSuiteException?> FindUnknownColumnsAsync(SuiteQlSelect select, NetSuiteException error)
         {
             var unknown = new bool[select.SourceColumns.Count];
+            //必ず在る列は id。SuiteQL だけで読む表は、定義に書かれた行を指す列 (id が無い表がある)
+            var metadata = GetDefinitions().Metadata;
+            string Key(SuiteQlSourceColumn column) => metadata.Find(column.Record)?.QueryKey ?? KeyColumn;
+            bool IsKey(SuiteQlSourceColumn column) => string.Equals(column.Column, Key(column), StringComparison.OrdinalIgnoreCase);
             try
             {
-                foreach (var table in select.SourceColumns.Select(e => e.SqlTable).Distinct())
+                foreach (var (table, key) in select.SourceColumns.Select(e => (e.SqlTable, Key(e))).Distinct())
                 {
-                    if (!await CanReadKeyAsync(table)) return null;
+                    if (!await CanReadKeyAsync(table, key)) return null;
                 }
-                //id は上で読めた
-                var probed = await ProbeColumnsAsync(select.SourceColumns.Select(e => (e.SqlColumn, e.SqlTable)).ToList(), select.SourceColumns.Select(e => e.Column == KeyColumn).ToList());
+                //必ず在る列は上で読めた
+                var probed = await ProbeColumnsAsync(select.SourceColumns.Select(e => (e.SqlColumn, e.SqlTable)).ToList(), select.SourceColumns.Select(IsKey).ToList());
                 for (var i = 0; i < unknown.Length; i++) unknown[i] = probed[i];
             }
             catch (NetSuiteException)
@@ -220,7 +224,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 //確かめる途中で別の失敗 (通信・認証・混雑) が出たら、元のエラーを返す
                 return null;
             }
-            if (IsAllUnknown(unknown, select.SourceColumns.Count(e => e.Column != KeyColumn))) return null;
+            if (IsAllUnknown(unknown, select.SourceColumns.Count(e => !IsKey(e)))) return null;
             var fields = select.SourceColumns.Where((_, i) => unknown[i]).Select(e => $"'{e.Column}' of record type '{e.Record}'").ToList();
             if (fields.Count == 0) return null;
             return new NetSuiteException(
@@ -281,7 +285,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         //明細の列: 行ごとにレコードを明細つきで読み、行の JSON 配列の文字列にする (同時に送る数は接続の同時実行の枠まで)
         //明細の列と REST で読む項目の列を、行ごとにレコードを REST で 1 回読んで埋める
-        async Task ReadRecordColumnsAsync(SuiteQlSelect select, List<Dictionary<string, string?>> items, List<object?[]> rows)
+        async Task ReadRecordColumnsAsync(Definitions definitions, SuiteQlSelect select, List<Dictionary<string, string?>> items, List<object?[]> rows)
         {
             await Task.WhenAll(items.Select(async (item, index) =>
             {
@@ -296,7 +300,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 catch (NetSuiteException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && (select.Sublists.Count == 0 || CanReadLinesBySuiteQl(select)))
                 {
                     //REST がレコードの読み出しを断る取引がある (ワークフローでロックされた取引など)。明細の行は SuiteQL から読む。REST で読む項目は読めないので空
-                    document = select.Sublists.Count == 0 ? null : await ReadLinesBySuiteQlAsync(select.Table, select.Sublists[0].Sublist!, id!);
+                    document = select.Sublists.Count == 0 ? null : await ReadLinesBySuiteQlAsync(definitions, select.Table, select.Sublists[0].Sublist!, id!);
                     isRestRecord = false;
                 }
                 using var record = document;
@@ -363,13 +367,18 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         /// <summary>
         /// 取引の明細の行を SuiteQL の transactionline から読み、REST の応答と同じ形 ({"明細":{"items":[...]}}) にする (REST で読めない取引用)。
         /// 値は明細の表と同じ読み替え (符号・日時は UTC)。参照の表示名は BUILTIN.DF。SuiteQL に列が無い項目は入らない (REST で読める取引より項目が少ない)。
+        /// 列が無い項目は、メタ情報の更新のときに明細の表の項目に付けた印 (<see cref="NetSuiteFieldDefinition.IsInSuiteQl"/>) で外す。
+        /// 印の無い項目で文が断られたときだけ、列を 1 つずつ調べて覚える (確かめる前の版が書いたメタ情報・更新の後に無くなった列)。
         /// </summary>
-        async Task<JsonDocument> ReadLinesBySuiteQlAsync(string table, NetSuiteFieldDefinition sublist, string id)
+        async Task<JsonDocument> ReadLinesBySuiteQlAsync(Definitions definitions, string table, NetSuiteFieldDefinition sublist, string id)
         {
             //種別は組み込みの対応表の値。列の名前は IsIdentifier を通ったものだけ
             var type = SuiteQl.GetTransactionType(table)!;
+            //この明細の表 (メタ情報の更新のときに、項目を transactionline で確かめてある)
+            var lineTable = definitions.Metadata.Records.FirstOrDefault(e => string.Equals(e.LineParent, table, StringComparison.OrdinalIgnoreCase) && e.LineSublist == sublist.RestName);
             var candidates = sublist.SublistFields.Where(e => e.RestName != NetSuiteSublistJson.LineKey && SuiteQl.IsIdentifier(e.Column) &&
-                e.Kind is not (NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments)).ToList();
+                e.Kind is not (NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments) &&
+                lineTable?.FindByColumn(e.Column) is not { IsInSuiteQl: false }).ToList();
             var checkedKey = table + "/" + sublist.RestName;
             for (var attempt = 0; ; attempt++)
             {
@@ -582,6 +591,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
         static NetSuiteRecordDefinition GetWritable(Definitions definitions, string table)
         {
             var definition = definitions.Get(table);
+            if (definition.IsQueryTable)
+                throw new NetSuiteException($"'{definition.Name}' is a read-only table that is read only with SuiteQL (defined in the table definition file of the NetSuite data source).", NetSuiteErrorKind.NotSupported);
             if (definition.IsLineTable)
                 throw new NetSuiteException($"'{definition.Name}' is a read-only table of the lines of sublist '{definition.LineSublist}' of record type '{definition.LineParent}'. " +
                     $"Write the lines through the sublist column of the '{definition.LineParent}' record.");

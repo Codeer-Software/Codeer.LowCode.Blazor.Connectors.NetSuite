@@ -18,6 +18,9 @@ namespace LowCodeApp.Server.Infrastructure
         public RequestDesign Design { get; }
         readonly IHttpContextAccessor? _httpContextAccessor;
         readonly string? _fixedUserId;
+        //NetSuiteLogin の UseUserAccess が true なら、NetSuite のアカウントでログインした人の要求はその人のトークン (その人の NetSuite のロールの権限) で読み書きする。
+        //それ以外 (パスワードでのログイン・ジョブなどの要求の外) はデータソースの接続 (連携用のロール) のまま
+        static readonly NetSuiteUserAccess _netSuiteUserAccess = new(SystemConfig.Instance.NetSuiteLogin);
 
         public DataService(IHttpContextAccessor? httpContextAccessor = null, RequestDesign? design = null)
         {
@@ -27,7 +30,8 @@ namespace LowCodeApp.Server.Infrastructure
             var metadataFile = NetSuiteMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);
             DbAccess = new DbAccessor(SystemConfig.Instance.DataSources)
             {
-                Connectors = NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new NetSuiteConnector(e, metadataFile)).ToArray(),
+                Connectors = NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources)
+                    .Select(e => new NetSuiteConnector(_netSuiteUserAccess.Apply(e, httpContextAccessor), metadataFile)).ToArray(),
             };
             TemporaryFileManager = new TemporaryFileManager(DbAccess, SystemConfig.Instance.TemporaryFileTableInfo, FileStorageTable.Storages, this);
             ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, DbAccess, TemporaryFileManager);

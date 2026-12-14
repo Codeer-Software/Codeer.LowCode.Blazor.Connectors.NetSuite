@@ -92,7 +92,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             Assert.That(config["token_endpoint"]!.GetValue<string>(), Is.EqualTo(MockHarness.ServiceUrl + "/services/rest/auth/oauth2/v1/token"));
             Assert.That(config["jwks_uri"]!.GetValue<string>(), Is.EqualTo(MockHarness.ServiceUrl + "/services/rest/auth/oauth2/v1/keys"));
             Assert.That(config["id_token_signing_alg_values_supported"]!.AsArray().Select(e => e!.GetValue<string>()), Is.EqualTo(new[] { "PS256" }));
-            Assert.That(config["scopes_supported"]!.AsArray().Select(e => e!.GetValue<string>()), Is.EqualTo(new[] { "openid", "email" }));
+            Assert.That(config["scopes_supported"]!.AsArray().Select(e => e!.GetValue<string>()), Is.EqualTo(new[] { "openid", "email", "rest_webservices" }));
             Assert.That(config["code_challenge_methods_supported"]!.AsArray().Select(e => e!.GetValue<string>()), Is.EqualTo(new[] { "S256" }));
         }
 

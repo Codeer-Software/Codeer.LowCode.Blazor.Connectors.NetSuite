@@ -276,6 +276,30 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
+        public async Task メタ情報で列が無いと分かっている明細の項目は読まず_列を調べる問い合わせも出さない()
+        {
+            //メタ情報の更新が、明細の表の rate に「SuiteQL に列が無い」の印を付けた状態にする
+            var path = _h.Project.MetadataPath();
+            var root = JsonNode.Parse(File.ReadAllText(path))!;
+            var lineTable = root["Records"]!.AsArray().Single(e => e!["Name"]!.GetValue<string>() == "salesorder_item")!;
+            lineTable["Fields"]!.AsArray().Single(e => e!["Name"]!.GetValue<string>() == "rate")!["NotInSuiteQl"] = true;
+            File.WriteAllText(path, root.ToJsonString());
+            //rate を読む文は 500 (transactionline に列が無いときと同じ)
+            LockOrderAndFail(q => q.Contains("tl.rate") || q.Contains("nsc.rate"));
+            _h.Recorder.Clear();
+
+            var items = Items(await ReadOrder1ItemsAsync());
+
+            Assert.That(items, Is.Not.Empty);
+            Assert.That(items.Select(e => e!["rate"]), Has.All.Null);
+            Assert.That(items.Select(e => e!["quantity"]), Has.None.Null);
+            //rate を読む文も、列を 1 つずつ調べる文も送らない
+            Assert.That(_h.Recorder.Requests.Where(e => e.Path.EndsWith("/suiteql") && (e.Body.Contains("tl.rate") || e.Body.Contains("nsc."))), Is.Empty);
+            Assert.That(_h.Connection.UnknownLineColumns, Is.Empty);
+            Assert.That(_h.Connection.CheckedLineSublists, Is.Empty);
+        }
+
+        [Test]
         public async Task 明細の列の探りが1回だけ500なら列が無いと覚えず_その列も読める()
         {
             //読み出しの文と rate の探りが 1 回ずつだけ 500 (一時的な障害)

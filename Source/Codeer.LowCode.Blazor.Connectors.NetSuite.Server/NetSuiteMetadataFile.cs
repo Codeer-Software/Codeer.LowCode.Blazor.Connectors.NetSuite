@@ -59,10 +59,33 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             public List<RecordData> Records { get; set; } = new();
         }
 
+        //SuiteQL だけで読む表の定義のファイル (利用者が書く)
+        class QueryTableData
+        {
+            public string Name { get; set; } = string.Empty;
+            /// <summary>行を一意に指す列。書かなければ id。</summary>
+            public string? Key { get; set; }
+            public List<FieldData> Fields { get; set; } = new();
+        }
+
+        class QueryTablesFileData
+        {
+            public List<QueryTableData> Tables { get; set; } = new();
+        }
+
         static readonly JsonSerializerOptions _jsonOptions = new()
         {
             WriteIndented = true,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            Converters = { new JsonStringEnumConverter() },
+        };
+
+        //利用者が手で書くファイル用 (名前の大文字・小文字、コメント、末尾のカンマを許す)
+        static readonly JsonSerializerOptions _queryTablesJsonOptions = new()
+        {
+            PropertyNameCaseInsensitive = true,
+            ReadCommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
             Converters = { new JsonStringEnumConverter() },
         };
 
@@ -98,7 +121,16 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
 
         //データソース名の文字 (日本語なども含む)・数字・_・-・. 以外は _ にする (OS に依らない決まり。デザイナと Web アプリで同じ名前になる)
         internal static string GetFileName(string dataSourceName)
-            => $"netsuite.{string.Concat(dataSourceName.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' ? c : '_'))}.metadata.json";
+            => GetFileName(dataSourceName, "metadata");
+
+        /// <summary>
+        /// SuiteQL だけで読む表の定義のファイルの名前 (netsuite.&lt;データソース名&gt;.tables.json)。メタ情報のファイルと同じ場所 (サーバー専用ファイル) に利用者が置く。
+        /// メタ情報の更新はこのファイルに触らない。
+        /// </summary>
+        internal static string GetQueryTablesFileName(string dataSourceName) => GetFileName(dataSourceName, "tables");
+
+        static string GetFileName(string dataSourceName, string kind)
+            => $"netsuite.{string.Concat(dataSourceName.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' ? c : '_'))}.{kind}.json";
 
         /// <summary>
         /// アカウントの全部のレコード種別の定義を NetSuite から読み直して、プロジェクトのサーバー専用ファイルに保存する (次のデプロイでデザインと一緒に配られる)。
@@ -175,10 +207,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             };
         }
 
-        /// <summary>このファイルの定義。ファイルが無ければ空。</summary>
+        /// <summary>このファイルの定義 (メタ情報のファイルのレコードと、表の定義のファイルの SuiteQL だけで読む表)。どちらのファイルも無ければ空。</summary>
         internal NetSuiteMetadata Load(string dataSourceName)
         {
             var fileName = GetFileName(dataSourceName);
+            var tablesFileName = GetQueryTablesFileName(dataSourceName);
             var entry = _cache.GetOrAdd((_isDeployedDesign ? "zip|" : "project|") + _directory + "|" + fileName, _ => new Entry());
             lock (entry.Sync)
             {
@@ -188,7 +221,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                     var stamp = ZipStamp();
                     if (entry.Loaded is { } loaded && loaded.Stamp.Equals(stamp)) return loaded.Metadata;
                     using var stream = DesignDataFileManager.GetServerFile(_directory, fileName);
-                    var metadata = stream == null ? NetSuiteMetadata.Empty : Parse(stream.ToArray(), fileName);
+                    using var tablesStream = DesignDataFileManager.GetServerFile(_directory, tablesFileName);
+                    var metadata = Create(stream?.ToArray(), fileName, tablesStream?.ToArray(), tablesFileName);
                     entry.Loaded = (stamp, metadata);
                     return metadata;
                 }
@@ -196,9 +230,11 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 {
                     //プロジェクトのファイルは中身で比べる (読むのは毎回。解釈は変わったときだけ)
                     var bytes = DesignDataFileManager.ReadProjectServerFile(_directory, fileName) ?? Array.Empty<byte>();
-                    if (entry.Loaded is { Stamp: byte[] previous } loaded && previous.AsSpan().SequenceEqual(bytes)) return loaded.Metadata;
-                    var metadata = bytes.Length == 0 ? NetSuiteMetadata.Empty : Parse(bytes, fileName);
-                    entry.Loaded = (bytes, metadata);
+                    var tablesBytes = DesignDataFileManager.ReadProjectServerFile(_directory, tablesFileName) ?? Array.Empty<byte>();
+                    if (entry.Loaded is { Stamp: (byte[] previous, byte[] previousTables) } loaded &&
+                        previous.AsSpan().SequenceEqual(bytes) && previousTables.AsSpan().SequenceEqual(tablesBytes)) return loaded.Metadata;
+                    var metadata = Create(bytes, fileName, tablesBytes, tablesFileName);
+                    entry.Loaded = ((bytes, tablesBytes), metadata);
                     return metadata;
                 }
             }
@@ -217,6 +253,71 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
                 ? $"Record type '{table}' is not in the NetSuite metadata ({GetFileName(dataSourceName)}) of the deployed design. Update the NetSuite metadata in the designer and deploy the design again."
                 : $"Record type '{table}' is not in the NetSuite metadata ({GetFileName(dataSourceName)}) of the design project. Update the NetSuite metadata (Tools menu of the designer).",
                 NetSuiteErrorKind.NotFound);
+
+        //2 つのファイルの定義を合わせる。同じ名前はメタ情報のファイルのレコードを採る
+        static NetSuiteMetadata Create(byte[]? bytes, string fileName, byte[]? tablesBytes, string tablesFileName)
+        {
+            var metadata = bytes is { Length: > 0 } ? Parse(bytes, fileName) : NetSuiteMetadata.Empty;
+            if (tablesBytes is not { Length: > 0 }) return metadata;
+            var tables = ParseQueryTables(tablesBytes, tablesFileName).Where(e => metadata.Find(e.Name) == null).ToList();
+            return tables.Count == 0 ? metadata : new NetSuiteMetadata(metadata.Records.Concat(tables).ToList());
+        }
+
+        /// <summary>
+        /// 表の定義のファイル (SuiteQL だけで読む表)。形: {"Tables":[{"Name":"表","Key":"行を一意に指す列 (省くと id)","Fields":[{"Name":"列","Kind":"String など","Required":false,"LongText":false}]}]}。
+        /// 書き誤り (読めない JSON・名前に使えない文字・Key の列が Fields に無い・取引のレコードと同じ名前) は、どこが誤りかを入れたエラー。
+        /// </summary>
+        internal static List<NetSuiteRecordDefinition> ParseQueryTables(byte[] bytes, string fileName)
+        {
+            NetSuiteException Invalid(string detail, Exception? inner = null)
+                => new($"The NetSuite table definition file '{fileName}' is invalid: {detail}", NetSuiteErrorKind.NotSupported, inner);
+
+            QueryTablesFileData? data;
+            try
+            {
+                //先頭の BOM は読み飛ばす (手で保存したファイル)
+                var span = bytes.AsSpan();
+                if (span.StartsWith(Encoding.UTF8.Preamble)) span = span[Encoding.UTF8.Preamble.Length..];
+                data = JsonSerializer.Deserialize<QueryTablesFileData>(span, _queryTablesJsonOptions);
+            }
+            catch (JsonException e)
+            {
+                throw Invalid(e.Message, e);
+            }
+            var tables = new List<NetSuiteRecordDefinition>();
+            foreach (var table in data?.Tables ?? new())
+            {
+                if (table == null) continue;
+                var name = (table.Name ?? string.Empty).ToLowerInvariant();
+                if (!SuiteQl.IsIdentifier(name)) throw Invalid($"'{table.Name}' cannot be used as a table name.");
+                //取引のレコードの名前は、SuiteQL では transaction の表を種別で絞って読む決まりなので、そのままの表としては読めない
+                if (SuiteQl.GetTransactionType(name) != null) throw Invalid($"'{name}' is a transaction record type. Read it as a record of the NetSuite metadata.");
+                if (tables.Any(e => e.Name == name)) throw Invalid($"table '{name}' is defined more than once.");
+                var key = string.IsNullOrEmpty(table.Key) ? "id" : table.Key.ToLowerInvariant();
+                var definition = new NetSuiteRecordDefinition { Name = name, QueryKey = key };
+                foreach (var field in table.Fields ?? new())
+                {
+                    if (field == null) continue;
+                    var column = (field.Name ?? string.Empty).ToLowerInvariant();
+                    if (!SuiteQl.IsIdentifier(column)) throw Invalid($"'{field.Name}' of table '{name}' cannot be used as a column name.");
+                    if (field.Kind is NetSuiteFieldKind.Sublist or NetSuiteFieldKind.Attachments) throw Invalid($"column '{column}' of table '{name}' cannot be of kind {field.Kind}.");
+                    if (definition.FindByColumn(column) != null) throw Invalid($"column '{column}' of table '{name}' is defined more than once.");
+                    definition.Fields.Add(new NetSuiteFieldDefinition
+                    {
+                        RestName = column,
+                        Column = column,
+                        Kind = field.Kind,
+                        //行を一意に指す列は必ず値がある
+                        IsNullable = column != key && !field.Required,
+                        IsReadOnly = true,
+                        IsLongText = field.LongText,
+                    });
+                }
+                if (definition.FindByColumn(key) == null) throw Invalid($"the key column '{key}' of table '{name}' is not in its Fields.");
+                tables.Add(definition);
+            }
+            return tables;
+        }
 
         static NetSuiteMetadata Parse(byte[] bytes, string fileName)
         {

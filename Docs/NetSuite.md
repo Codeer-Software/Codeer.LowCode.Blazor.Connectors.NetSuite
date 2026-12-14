@@ -32,6 +32,7 @@ URL・JSON・SQL を手で書く必要はありません。
 - **ロールの権限**: REST Web Services、Log in using OAuth 2.0 Access Tokens、SuiteAnalytics Workbook と、扱うレコードの権限。管理者ロールは使わず、必要な権限だけを持つロールを用意する
 
 NetSuite で実行される主体は、ここで選んだ Entity とロールです。アプリにログインした利用者ごとの権限は、モジュールの権限設定で決めます。
+NetSuite のアカウントでログインした人の読み書きを、その人の NetSuite のロールの権限で行うこともできます (下の「ログインした人の権限で読み書きする」)。
 
 Sandbox の M2M の設定は本番からコピーされず、Sandbox を更新すると消えます。更新のたびに設定し直してください。
 
@@ -204,6 +205,7 @@ NetSuite 以外のデータソースは、`DbAccessor` がこれまでどおり�
   - 検索条件・並べ替え・集計・ほかのモジュールとの結び付き (LinkField を結ぶ列・LinkField の相手の列・リンク越しの表示) には使えず、エラーになります。参照の項目 (値は相手の internal ID) も LinkField でなく TextField などに結んでください。一覧の見出しでの並べ替えもできません
   - NetSuite が決める値 (計算値) は、書いても変わりません。画面ではフィールドを読み取り専用にしてください
   - ワークフローでロックされた取引など、REST がレコードの読み出しを断る取引では、値は空になります
+  - このような取引の明細は SuiteQL から読みます。そのとき SuiteQL に列が無い行の項目は、メタ情報の印を使って始めから外します (0.1.2 までは、アプリを起動して最初にそういう取引を開いたときに項目を 1 つずつ確かめていたため、最初の 1 回だけ数十秒かかることがありました)
   - 明細の表 (`<取引>_<明細>`) では列になりません
 - **長い文字の項目** (ファイルの項目に `"LongText": true`。「長いテキスト」などのカスタム項目): 読む・書く・部分一致・空かどうか・並べ替えはできます。
   等しい・等しくない・候補のどれか、の条件も使えます (大文字と小文字を区別します)。大きい / 小さいの条件・集計の軸や値・ほかのモジュールとの結び付き (LinkField を結ぶ列・LinkField の相手の列・一覧の結び付きの列) には使えず、エラーになります
@@ -285,6 +287,45 @@ SuiteQL の取引の明細の表 (`transactionline`) を読みます。
 - 読むだけです。モジュールは CanCreate・CanUpdate・CanDelete をオフにします。書き込むとエラーになります。明細を変えるときは、親の取引の明細の列 (上の「明細 (サブリスト)」) で保存してください
 - 明細の表は上の取引だけです (取引でないレコードの明細には表ができません)
 - 一覧で並べる項目が同じ値の行は、`uniquekey` の順に並べます (ページングで行が抜けたり重なったりしないように)
+
+### SuiteQL だけで読む表 (読み取り専用)
+
+NetSuite には、REST のレコードが無く SuiteQL でしか読めない表があります。こうした表はメタ情報の更新では取り込まれません (取り込むのは REST のレコードの一覧にあるものだけです)。
+読みたい表は、メタ情報のファイルと同じフォルダ (デザインのプロジェクトの `ServerFiles`) に `netsuite.<データソース名>.tables.json` を置いて、表と列を書きます。メタ情報の更新はこのファイルを変えません。デザインと一緒に配られます。
+
+```json
+{
+  "Tables": [
+    {
+      "Name": "sampletable",
+      "Key": "key",
+      "Fields": [
+        { "Name": "key" },
+        { "Name": "parent", "Kind": "Reference" },
+        { "Name": "name" },
+        { "Name": "amount", "Kind": "Number" },
+        { "Name": "startdate", "Kind": "Date" }
+      ]
+    }
+  ]
+}
+```
+
+| 項目 | 内容 |
+|---|---|
+| `Name` | SuiteQL の表の名前 |
+| `Key` | 行を 1 つに決める列。省くと `id`。モジュールの Id フィールドの `DbColumn` にします。`Fields` に書いてある列でなければなりません |
+| `Fields` の `Name` | SuiteQL の列の名前 |
+| `Fields` の `Kind` | `String` (省いたとき)・`Boolean`・`Integer`・`Number`・`Date`・`DateTime`・`Reference` (ほかの表の行を指す値。文字として扱います) |
+| `Fields` の `Required` / `LongText` | 必ず値がある列 / 長い文字の列 (上の「使えない項目・制限のある項目」と同じ制限) のとき `true` |
+
+- 読むだけです。モジュールは CanCreate・CanUpdate・CanDelete をオフにします。書き込むとエラーになります
+- 一覧・検索・並べ替え・集計・LinkField での結び付けは、ほかの表と同じに使えます
+- LinkField で結ぶ 2 つの列は、種類を文字どうしにそろえてください (指される側の `Key` の列は `String`、指す側の列は `Reference`)。
+  片方を数 (`Integer`) にすると、結び付けが文字への変換つきになり、表によっては NetSuite が断ります
+- 列と種類は自分で調べて書きます (NetSuite のレコードカタログ、または SuiteQL で数行読んでみる)。SuiteQL の結果は値の無い列を省くので、1 行だけ読んでも全部の列は分かりません
+- 列の名前が誤っていると、一覧を開いたときに無い列を名指しするエラーになります。ファイルの書き誤り (JSON の誤り・`Key` の列が `Fields` に無いなど) は、ファイルの名前と誤りの場所を入れたエラーになります
+- メタ情報のファイルに同じ名前のレコードがあれば、そちらが使われます。取引のレコードの名前 (`salesorder` など) は書けません
 
 ### 取引の添付ファイル
 
@@ -405,6 +446,7 @@ if (config.NetSuiteLogin.IsConfigured) list.Add(new NetSuiteLoginProvider(config
 | `ClientId` / `ClientSecret` | インテグレーションレコードの値。`ClientId` が空ならログインのボタンは出ない |
 | `ServiceUrl` | アカウント固有の SuiteTalk の URL (データソースの `ServiceUrl` と同じ)。`<ServiceUrl>/.well-known/openid-configuration` を読む |
 | `DisplayName` | (任意) ボタンに出す名前。空なら `NetSuite` |
+| `UseUserAccess` | (任意) `true` で、NetSuite のアカウントでログインした人の読み書きをその人の NetSuite のロールの権限で行う (下の「ログインした人の権限で読み書きする」)。既定は `false` |
 
 `ServiceUrl` は https でないと動きません (ASP.NET Core の OpenID Connect が https でしか設定を読まないため)。手元のモックで試すときも https で起動します ([NetSuiteMock.md](NetSuiteMock.md))。
 
@@ -435,7 +477,37 @@ NetSuite でログインした人の従業員の internal ID が、どれかの�
 `Source/Example` では `DataService` にコネクターを渡した `DbAccess` を 1 つだけ持たせ、`ModuleDataIO`・ログイン (パスワード・外部ログイン・Cookie の照合)・Extras の機能・一時ファイルの管理に渡しています。
 
 ログインに使う従業員と、データソースの M2M の設定 (インテグレーションの Entity とロール) は別のものです。
-NetSuite への読み書きは、ログインした従業員ではなく、データソースの M2M の Entity とロールの権限で行われます。
+既定では、NetSuite への読み書きは、ログインした従業員ではなく、データソースの M2M の Entity とロールの権限で行われます。
+
+### ログインした人の権限で読み書きする
+
+`NetSuiteLogin` の `UseUserAccess` を `true` にすると、NetSuite のアカウントでログインした人の要求は、その人がログインのときに選んだ NetSuite のロールの権限で読み書きします。
+NetSuite が見せないレコードは一覧に出ず、権限の無い保存は NetSuite が断り、NetSuite の更新者・システムノートにもその人が残ります。モジュールの権限設定はこれまでどおり効きます (両方を通ったものだけが読み書きできます)。
+
+**NetSuite 側の準備** (ログインの準備に足すもの):
+
+- インテグレーションレコードの Scope に **REST Web Services** を足す (`openid`・`email` と合わせて 3 つ)
+- ログインする人のロールに **REST Web Services** と、アプリで扱うレコードの権限 (一覧・検索には SuiteAnalytics Workbook も) を付ける。データソースの連携用のロールに付けたものと同じ種類の権限が、ログインする人のロールにも要ります
+- ログインする人それぞれに NetSuite のユーザー (ライセンス) が要ります
+
+**ホストの結線**: `NetSuiteUserAccess` (`.Server`) をアプリで 1 つ作り、コネクターに渡す接続を `Apply` に通します (`Source/Example` では `Infrastructure/DataService.cs`)。
+
+```csharp
+static readonly NetSuiteUserAccess _netSuiteUserAccess = new(SystemConfig.Instance.NetSuiteLogin);
+...
+Connectors = NetSuiteConnection.FromDataSources(SystemConfig.Instance.DataSources)
+    .Select(e => new NetSuiteConnector(_netSuiteUserAccess.Apply(e, httpContextAccessor), metadataFile)).ToArray(),
+```
+
+**動き**:
+
+- ログインのときに NetSuite が返したアクセストークンとリフレッシュトークンは、アプリのログインの Cookie (暗号化されている) に入ります。アクセストークン (60 分) が切れたら、リフレッシュトークンで取り直します (取り直したトークンはサーバーのメモリに持ちます)
+- リフレッシュトークンの期限 (7 日) が切れた・NetSuite で取り消されたときは、NetSuite を読む操作が認証のエラーになります。ログアウトしてログインし直すと戻ります。「ログイン状態を保持する」でアプリの Cookie が残っていても、7 日を過ぎたらログインし直しが要ります
+- 次の要求は、今までどおりデータソースの接続 (連携用のロール) で読み書きします: パスワードなどほかの方法でログインした人・ネイティブアプリからのログイン・ログインの処理そのもの (ユーザーの行の読み出し・Cookie の照合)・ジョブや AI チャットのツールなど要求の外で動く処理・デザイナ (メタ情報の更新)。
+  全員をその人の権限にしたいときは、パスワードのログインを使わない構成 (ユーザーモジュールを NetSuite の従業員にする方式 2 など) にします
+- ログインの設定とデータソースの `ServiceUrl` が同じアカウントのときだけ働きます (別のアカウントのデータソースには、ログインした人のトークンを送りません)
+- 表と項目の定義 (メタ情報) は連携用のロールで読んだものです。ログインした人のロールで見えない項目を画面に置いていると、その画面の読み出しを NetSuite が断ることがあります。連携用のロールで見える範囲を、ログインする人のロールにも見せておきます
+- 設定を `true` に変えた後は、ログイン済みの人もログインし直すまでは連携用のロールのままです (Cookie にトークンが無いため)
 
 ## 動き
 

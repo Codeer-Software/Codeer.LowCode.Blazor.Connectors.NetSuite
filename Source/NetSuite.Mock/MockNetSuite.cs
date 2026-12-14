@@ -579,6 +579,7 @@ namespace NetSuite.Mock
 
             string Get(string key) => form.TryGetValue(key, out var v) ? v : string.Empty;
             if (Get("grant_type") == "authorization_code") return IssueAuthorizationCodeToken(form, authorization, baseUrl);
+            if (Get("grant_type") == "refresh_token") return IssueRefreshedToken(form, authorization);
             if (Get("grant_type") != "client_credentials") return Fail("unsupported_grant_type", "grant_type must be client_credentials or authorization_code.");
             if (Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
                 return Fail("invalid_request", "client_assertion_type must be urn:ietf:params:oauth:client-assertion-type:jwt-bearer.");
@@ -641,7 +642,11 @@ namespace NetSuite.Mock
                 {
                     if (_tokens.TryGetValue(token, out var expiresAt))
                     {
-                        if (UtcNow() < expiresAt) return null;
+                        if (UtcNow() < expiresAt)
+                        {
+                            _requestEmployees.Add(_tokenEmployees.TryGetValue(token, out var employee) ? employee : null);
+                            return null;
+                        }
                         _tokens.Remove(token);
                     }
                 }
