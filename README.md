@@ -1,6 +1,6 @@
 # Codeer.LowCode.Blazor.Connectors.NetSuite
 
-[Codeer.LowCode.Blazor](https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual) のモジュールを、Oracle NetSuite のレコードに結び付けるコネクターです。
+[Elaphos](https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual) (NuGet: `Codeer.LowCode.Blazor`) のモジュールを、Oracle NetSuite のレコードに結び付けるコネクターです。
 
 NetSuite をデータソースの 1 つとして登録すると、DB のテーブルと同じ手順でレコードからモジュールを作れます。
 一覧・検索・詳細・保存といったいつもの操作が、そのまま NetSuite の読み書きになります。

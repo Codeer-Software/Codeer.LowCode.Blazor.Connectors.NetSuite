@@ -1,6 +1,6 @@
 # NetSuite コネクター
 
-Oracle NetSuite のレコードを、Codeer.LowCode.Blazor のデータソースとして扱うためのライブラリです。
+Oracle NetSuite のレコードを、Elaphos のデータソースとして扱うためのライブラリです。
 モジュールを NetSuite のレコードに結び付けると、いつもの一覧・検索・詳細・保存の操作がそのまま NetSuite の読み書きになります。
 URL・JSON・SQL を手で書く必要はありません。
 

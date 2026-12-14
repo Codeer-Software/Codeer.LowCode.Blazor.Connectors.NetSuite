@@ -4,7 +4,7 @@ Codeer.LowCode.Blazor.Connectors.NetSuite の作業を引き継ぐ人が、最�
 
 ## これは何か
 
-Codeer.LowCode.Blazor (CLB) のモジュールを Oracle NetSuite のレコードに結び付けるコネクターです。パッケージは 3 つです。
+Elaphos (旧称 Codeer.LowCode.Blazor・略称 CLB) のモジュールを Oracle NetSuite のレコードに結び付けるコネクターです。パッケージは 3 つです。
 
 | パッケージ | 使う所 | 内容 |
 |---|---|---|

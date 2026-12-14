@@ -10,7 +10,7 @@ NetSuite のモックにつないで、顧客・子会社・カスタムレコ�
 | `Design` | デザインのプロジェクト (`app.clprj`)。モジュール `Customer` / `Subsidiary` / `CustomRecordSample` / `Item` / `SalesOrder` / `SalesOrderItem` / `SalesOrderLine` / `Employee` (NetSuite) と `AppUser` (ログインするユーザー・SQLite) |
 | `Data/main.sql` | ログインするユーザーの表と、最初のユーザー (admin / admin) と、NetSuite でだけログインするユーザー (モックの従業員 `ichiro.sato@example.com`。パスワードなし) |
 
-.NET 10 の SDK が要ります (デザイナとモックは .NET 8)。CLB のライセンスを登録したマシンで動かします。
+.NET 10 の SDK が要ります (デザイナとモックは .NET 8)。Elaphos のライセンスを登録したマシンで動かします。
 以下のパスは例です。変えるときは、それぞれの設定を同じ値にそろえます。
 
 ## 1. モックを起動する
