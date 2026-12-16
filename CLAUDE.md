@@ -273,8 +273,11 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 - ログインの scope に `rest_webservices` を足す (`NetSuiteLoginProvider`)。Extras の外部ログインは `SaveTokens = true` なので、アクセストークン・リフレッシュトークンはアプリの Cookie の認証プロパティに入る。Extras・本体は変えていない
 - `NetSuiteUserAccess.Apply(接続, IHttpContextAccessor)` が `NetSuiteConnection.ForUser` で接続の写しを作る (HTTP の接続・同時実行の枠・M2M のトークンは元と共有。列の有無の控えは共有しない)。誰のトークンで送るかは送るたびに要求を見て決める
-- 利用者のトークンを使うのは「その要求の利用者が決まっていて (`HttpContext.User` が認証済み)・`idp` のクレームがこのプロバイダーの名前・Cookie にアクセストークンがある」ときだけ。それ以外は M2M。
+- 利用者のトークンを使うのは「その要求の利用者が決まっていて (`HttpContext.User` が認証済み)・`idp` のクレームがこのプロバイダーの名前」のとき。それ以外は M2M。
+  このプロバイダーでのログインなのに Cookie にアクセストークンが無い (設定をオンにする前のログイン・ネイティブアプリのチケットでのログイン) ときは、M2M に落とさず Authentication の例外 (2026-12-16 に変更。前は M2M)。
   認証の処理の途中 (Cookie の照合 `OnValidatePrincipal`・外部ログインのユーザーの解決) は利用者がまだ決まっていないので M2M になる (ここで Cookie を読みに行くと認証が再入する)
+- 要求の外で続く処理のうち、利用者の依頼で自由に読むもの (AI チャットのエージェント) は、その利用者のトークンで読む (2026-12-16): 認証の後のミドルウェアが要求のたびに `RememberAsync(HttpContext)` で利用者 ID → トークンをメモリに控え、`ApplyRemembered(接続, userId)` の接続が送るたびにそれを引く (Example は `new DataService(userId, asSignedInUser: true)` = AIChatAgentTable)。
+  控えはログアウトでは消さず (ログアウト後も動いている処理を連携用のロールに落とさない)、その利用者がほかの方法でログインした要求で消す。アプリが決めた処理 (ジョブ・意味検索の再索引) は M2M のまま
 - 取り直し: 期限の 2 分前、または 401 で断られたら、リフレッシュトークンで取り直す (同じログインの並んだ要求は 1 回だけ)。取り直したトークンはメモリに持つ (Cookie は書き換えない。鍵はリフレッシュトークンのハッシュ・8 日で捨てる)。
   サーバーを再起動すると控えは消えるが、Cookie のリフレッシュトークンで取り直すので続けて使える
 - 取り直せない (リフレッシュトークンの期限切れ・取り消し) ときは `NetSuiteErrorKind.Authentication` の例外 (ログインし直しを求める文言)。**M2M には落とさない** (その人の権限で読む設定なのに、連携用のロールで読んだ内容を返すことになる)
@@ -400,7 +403,7 @@ ModuleDataIO (認可・インターセプタ・一覧/保存の組み立て = �
 
 ## リリース
 
-- パッケージは 3 つで、版は各 csproj の `<Version>` (いま `.Server` / `.Designer` 0.1.3・無印 0.1.0。0.1.3 は 2026-12-14 に公開済み)。変わったパッケージだけ上げる。`.Designer` は `.Server` と無印を ProjectReference で参照するので、パッケージの依存はその版になる (依存先の版が公開されていること)
+- パッケージは 3 つで、版は各 csproj の `<Version>` (いま `.Server` 0.2.2・無印 / `.Designer` 0.2.1。0.2.1 までは公開済み)。変わったパッケージだけ上げる。`.Designer` は `.Server` と無印を ProjectReference で参照するので、パッケージの依存はその版になる (依存先の版が公開されていること)
 - `PackageReleaseNotes` は英語で、その版の変更だけに書き換える (前の版の文を残さない)
 - `GeneratePackageOnBuild` なので Release でビルドすると `bin/Release` に nupkg ができる (`.Designer` は VS の MSBuild)。公開は nuget.org へ push する
 - 公開済みの版の番号で作り直さない (nuget.org に同じ版は上げ直せない。直したら次の版)

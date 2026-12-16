@@ -5,7 +5,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
-		<Version>0.2.1</Version>
+		<Version>0.2.2</Version>
 		<PackageIcon>IconNuget.png</PackageIcon>
 		<Authors>Codeer</Authors>
 		<Company>Codeer</Company>
@@ -17,7 +17,7 @@
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageReleaseNotes>Updated dependency package versions.</PackageReleaseNotes>
+		<PackageReleaseNotes>User access: work outside a request such as AI chat can use the token of the signed-in user (NetSuiteUserAccess.RememberAsync / ApplyRemembered). A NetSuite sign-in that has no token now requires signing in again.</PackageReleaseNotes>
 		<PackageId>Codeer.LowCode.Blazor.Connectors.NetSuite.Server</PackageId>
 	</PropertyGroup>
 

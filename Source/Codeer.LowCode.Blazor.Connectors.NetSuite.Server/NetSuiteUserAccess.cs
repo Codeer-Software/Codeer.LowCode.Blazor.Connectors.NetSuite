@@ -17,6 +17,8 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
     /// アクセストークンが切れたらリフレッシュトークンで取り直す (取り直したトークンはこのオブジェクトがメモリに持つ。Cookie は書き換えない)。
     /// アプリの中で 1 つを使い回す。
     /// NetSuite のアカウントでログインしていない要求 (パスワードでのログイン・ログインの処理の途中・ジョブなどの要求の外) は、データソースの接続 (連携用のロール) のままになる。
+    /// NetSuite のアカウントでログインしているのにトークンが無い要求は、連携用のロールへ落とさずにエラーにする (ログインし直しを求める)。
+    /// 要求の外で続く処理のうち、利用者の依頼で自由に読むもの (AI チャットのエージェントなど) は、<see cref="RememberAsync"/> で控えたその利用者のトークンで送る (<see cref="ApplyRemembered"/>)。
     /// </summary>
     public sealed class NetSuiteUserAccess
     {
@@ -70,28 +72,72 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Server
             return connection.ForUser(() => GetTokenAsync(httpContextAccessor.HttpContext));
         }
 
+        //利用者 ID → その利用者の最後の要求のログインのトークン (要求の外の処理は Cookie を読めないので、要求のたびに控える。このプロセスのメモリの中だけ)。
+        //ログアウトでは消さない (ログアウトした後も動いている処理が、連携用のロールで読み続けないように)
+        //NetSuite のアカウントでのログインなのにトークンが無ければ null を入れる (連携用のロールへ落とさずエラーにするため)
+        readonly ConcurrentDictionary<string, NetSuiteUserToken?> _remembered = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// 認証の後のミドルウェアから要求のたびに呼ぶ。その利用者の今のログインのトークンを、要求の外で続く処理 (<see cref="ApplyRemembered"/>) のために控える。
+        /// NetSuite のアカウントでのログインでなければ、その利用者の控えを消す。設定がオフ・未ログインなら何もしない。
+        /// </summary>
+        public async Task RememberAsync(HttpContext http)
+        {
+            if (!IsEnabled) return;
+            var userId = LoginPrincipal.GetUserId(http.User);
+            if (string.IsNullOrEmpty(userId)) return;
+            var (isNetSuiteLogin, token) = await ReadTokenAsync(http);
+            if (isNetSuiteLogin) _remembered[userId] = token;
+            else _remembered.TryRemove(userId, out _);
+        }
+
+        /// <summary>
+        /// 要求の外で続く処理 (AI チャットのエージェントなど、利用者の依頼で自由に読むもの) が、その利用者の今のログインのトークンで送る接続にする。
+        /// その利用者の最後の要求 (<see cref="RememberAsync"/>) が NetSuite のアカウントでのログインならそのトークン、そうでなければデータソースの接続のまま。
+        /// 誰のトークンで送るかは送るたびに決める。アプリが決めた処理 (ジョブなど) には使わない (データソースの接続のままにする)。
+        /// </summary>
+        /// <param name="userId">利用者 ID (<see cref="LoginPrincipal.GetUserId"/> の値)。</param>
+        public NetSuiteConnection ApplyRemembered(NetSuiteConnection connection, string userId)
+        {
+            if (!IsEnabled || !IsSameAccount(connection.Settings.ServiceUrl, _settings.ServiceUrl)) return connection;
+            return connection.ForUser(() => Task.FromResult(!_remembered.TryGetValue(userId, out var token) ? null : token ?? throw NoToken()));
+        }
+
         static bool IsSameAccount(string a, string b)
             => Uri.TryCreate(a, UriKind.Absolute, out var x) && Uri.TryCreate(b, UriKind.Absolute, out var y) &&
                 string.Equals(x.Host, y.Host, StringComparison.OrdinalIgnoreCase) && x.Port == y.Port;
 
         /// <summary>
-        /// その要求でログインしている人のトークン。NetSuite のアカウントでログインしていない (未ログイン・ほかの方法でのログイン)・Cookie にトークンが無いなら null。
+        /// その要求でログインしている人のトークン。NetSuite のアカウントでログインしていない (未ログイン・ほかの方法でのログイン) なら null (データソースの接続で送る)。
+        /// NetSuite のアカウントでログインしているのに Cookie にトークンが無い (この設定をオンにする前のログイン・ネイティブアプリからのログインなど) ときは、
+        /// データソースの接続 (連携用のロール) で送らずに、ログインし直しを求める例外 (<see cref="NetSuiteErrorKind.Authentication"/>)。
         /// </summary>
         public async Task<NetSuiteUserToken?> GetTokenAsync(HttpContext? http)
         {
-            if (!IsEnabled || http == null) return null;
+            var (isNetSuiteLogin, token) = await ReadTokenAsync(http);
+            if (!isNetSuiteLogin) return null;
+            return token ?? throw NoToken();
+        }
+
+        //NetSuite のアカウントでのログインか・Cookie に入っているトークン
+        async Task<(bool IsNetSuiteLogin, NetSuiteUserToken? Token)> ReadTokenAsync(HttpContext? http)
+        {
+            if (!IsEnabled || http == null) return (false, null);
             //認証の処理の途中 (Cookie の検証のイベントなど) では、まだ利用者が決まっていない
             var user = http.User;
-            if (user?.Identity?.IsAuthenticated != true) return null;
-            if (!string.Equals(user.FindFirst(LoginPrincipal.IdpClaimType)?.Value, _providerName, StringComparison.OrdinalIgnoreCase)) return null;
+            if (user?.Identity?.IsAuthenticated != true) return (false, null);
+            if (!string.Equals(user.FindFirst(LoginPrincipal.IdpClaimType)?.Value, _providerName, StringComparison.OrdinalIgnoreCase)) return (false, null);
             var result = await http.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
-            if (!result.Succeeded || result.Properties == null) return null;
+            if (!result.Succeeded || result.Properties == null) return (true, null);
             var accessToken = result.Properties.GetTokenValue("access_token");
-            if (string.IsNullOrEmpty(accessToken)) return null;
+            if (string.IsNullOrEmpty(accessToken)) return (true, null);
             DateTime? expiresAt = DateTimeOffset.TryParse(result.Properties.GetTokenValue("expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expires)
                 ? expires.UtcDateTime : null;
-            return CreateToken(accessToken, expiresAt, result.Properties.GetTokenValue("refresh_token"));
+            return (true, CreateToken(accessToken, expiresAt, result.Properties.GetTokenValue("refresh_token")));
         }
+
+        static NetSuiteException NoToken()
+            => new("The sign-in of the current user has no NetSuite token (it was made before reading and writing with the signed-in user's token was turned on, or from a native app). Sign out and sign in with NetSuite again.", NetSuiteErrorKind.Authentication);
 
         /// <summary>ログインのときに受け取ったトークンから、送るときに使うトークンを作る。</summary>
         /// <param name="expiresAt">アクセストークンの期限 (UTC)。分からなければ null (NetSuite に断られるまで使う)。</param>

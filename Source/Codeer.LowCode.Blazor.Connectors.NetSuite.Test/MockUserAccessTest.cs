@@ -295,7 +295,7 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
         }
 
         [Test]
-        public async Task ほかの方法でのログイン_未ログイン_トークンの無いCookieは連携用の接続のまま()
+        public async Task ほかの方法でのログイン_未ログインは連携用の接続のまま_NetSuiteのログインでトークンが無ければログインし直し()
         {
             Assert.That(await _access.GetTokenAsync(null), Is.Null);
             //パスワードなど、ほかの方法でのログイン (Cookie は読まない)
@@ -306,8 +306,52 @@ namespace Codeer.LowCode.Blazor.Connectors.NetSuite.Test
             var unauthenticated = Request(NetSuiteLoginProvider.DefaultName, "x", "y", setUser: false);
             Assert.That(await _access.GetTokenAsync(unauthenticated.Http), Is.Null);
             Assert.That(unauthenticated.Authentication.Calls, Is.EqualTo(0));
-            Assert.That(await _access.GetTokenAsync(Request(NetSuiteLoginProvider.DefaultName, null, null).Http), Is.Null);
+            //NetSuite のアカウントでのログインなのにトークンが無い (設定をオンにする前のログインなど) は、連携用へ落とさずログインし直しを求める
+            var noToken = Assert.ThrowsAsync<NetSuiteException>(() => _access.GetTokenAsync(Request(NetSuiteLoginProvider.DefaultName, null, null).Http))!;
+            Assert.That(noToken.Kind, Is.EqualTo(NetSuiteErrorKind.Authentication));
+            Assert.That(noToken.Message, Does.Contain("sign in with NetSuite again"));
             Assert.That(await _access.GetTokenAsync(Request(NetSuiteLoginProvider.DefaultName, "x", "y").Http), Is.Not.Null);
+        }
+
+        [Test]
+        public async Task 要求の外の処理は控えたその利用者のトークンで送り_ほかの方法のログインの要求で連携用に戻る()
+        {
+            var (accessToken, refreshToken) = await SignInAsync("3");
+            //要求の外の処理の接続 (利用者 ID だけで作る)。誰のトークンで送るかは送るたびに決まる
+            var connector = new NetSuiteConnector(_access.ApplyRemembered(_h.Connection, "U1"), _h.Project.MetadataFile);
+
+            //まだ要求を受けていない利用者は連携用の接続
+            var start = _h.Mock.RequestEmployees.Count;
+            await ReadCustomersAsync(connector);
+            Assert.That(EmployeesSince(start), Has.None.EqualTo(3L));
+
+            //NetSuite のアカウントでログインした要求が来た後は、その人のトークン (ほかの利用者の控えは使わない)
+            await _access.RememberAsync(Request(NetSuiteLoginProvider.DefaultName, accessToken, refreshToken).Http);
+            start = _h.Mock.RequestEmployees.Count;
+            await ReadCustomersAsync(connector);
+            Assert.That(EmployeesSince(start), Is.Not.Empty.And.All.EqualTo(3L));
+            start = _h.Mock.RequestEmployees.Count;
+            await ReadCustomersAsync(new NetSuiteConnector(_access.ApplyRemembered(_h.Connection, "U2"), _h.Project.MetadataFile));
+            Assert.That(EmployeesSince(start), Has.None.EqualTo(3L));
+
+            //未ログインの要求 (ログアウトの後など) では控えを消さない
+            await _access.RememberAsync(Request(null, null, null).Http);
+            start = _h.Mock.RequestEmployees.Count;
+            await ReadCustomersAsync(connector);
+            Assert.That(EmployeesSince(start), Is.Not.Empty.And.All.EqualTo(3L));
+
+            //NetSuite のアカウントでのログインなのにトークンが無い要求の後は、連携用へ落とさずログインし直しを求める (ミドルウェアは例外にしない)
+            await _access.RememberAsync(Request(NetSuiteLoginProvider.DefaultName, null, null).Http);
+            start = _h.Mock.RequestEmployees.Count;
+            var noToken = Assert.ThrowsAsync(Is.InstanceOf<Exception>(), () => ReadCustomersAsync(connector))!;
+            Assert.That(noToken.ToString(), Does.Contain("sign in with NetSuite again"));
+            Assert.That(EmployeesSince(start), Is.Empty);
+
+            //同じ利用者がほかの方法でログインした要求が来たら、連携用の接続に戻る
+            await _access.RememberAsync(Request("Password", null, null).Http);
+            start = _h.Mock.RequestEmployees.Count;
+            await ReadCustomersAsync(connector);
+            Assert.That(EmployeesSince(start), Has.None.EqualTo(3L));
         }
     }
 }

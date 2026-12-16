@@ -170,6 +170,12 @@ if (SystemConfig.Instance.UseHotReload)
 }
 
 app.UseCookieAuthentication();
+//NetSuite のアカウントでログインした人のトークンを、要求の外で続く処理 (AI チャット) のために控える (NetSuiteLogin の UseUserAccess のとき)
+app.Use(async (context, next) =>
+{
+    await DataService.NetSuiteUserAccess.RememberAsync(context);
+    await next();
+});
 
 app.MapRazorPages();
 app.MapControllers();
